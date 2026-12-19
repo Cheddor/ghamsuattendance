@@ -41,3 +41,5 @@ services:
         sync: false
       - key: ERROR_MONITORING_WEBHOOK_URL
         sync: false
+      - key: METRICS_TOKEN
+        sync: false

@@ -32,3 +32,7 @@ jobs:
         run: npm audit --audit-level=high
       - name: Build production image
         run: docker build --tag ghamsu-attendance:ci .
+      - name: Install Playwright browser
+        run: npx --yes playwright@1.49.1 install chromium --with-deps
+      - name: Run browser tests
+        run: npm run test:e2e

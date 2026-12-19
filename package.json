@@ -6,8 +6,9 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test",
+    "test": "node --test test/smoke.test.js test/integration.test.js",
     "test:integration": "node scripts/run-integration.js",
+    "test:e2e": "npx --yes playwright@1.49.1 test",
     "check": "node scripts/quality.js",
     "lint": "node scripts/lint.js",
     "format": "node scripts/format.js",

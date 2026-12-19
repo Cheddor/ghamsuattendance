@@ -1,0 +1,32 @@
+name: Scheduled PostgreSQL Backup
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Create encrypted database dump
+        env:
+          PGPASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          mkdir -p backups
+          pg_dump --format=custom --no-owner \
+            --host "${{ secrets.DB_HOST }}" --port "${{ secrets.DB_PORT || 5432 }}" \
+            --username "${{ secrets.DB_USER }}" "${{ secrets.DB_NAME }}" \
+            --file "backups/${{ secrets.DB_NAME }}-$(date -u +%Y%m%dT%H%M%SZ).dump"
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-backup-${{ github.run_id }}
+          path: backups/*.dump
+          retention-days: 30

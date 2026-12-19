@@ -19,6 +19,9 @@ const transporter = require('./services/email');
 const requestLogging = require('./middleware/request-logging');
 const logger = require('./services/logger');
 const { reportError } = require('./services/error-monitoring');
+const { createAdminRouter } = require('./routes/admin');
+const metrics = require('./services/metrics');
+const { createAttendanceService } = require('./services/attendance-service');
 
 function inlineScriptHashes() {
     const publicDir = path.join(__dirname, 'public');
@@ -70,6 +73,7 @@ async function logAudit(action, details) {
     }
 }
 
+
 // =========================================================================
 // 3. SECURITY MIDDLEWARE 
 // =========================================================================
@@ -104,6 +108,10 @@ app.use(session({
     cookie: { maxAge: 1000 * 60 * 60 * 8, secure: process.env.NODE_ENV === 'production', httpOnly: true, sameSite: 'lax' }
 }));
 app.use(csrfProtection);
+// Administrative reporting and account-management routes live in a dedicated
+// router/repository boundary. The legacy attendance routes remain compatible
+// while they are migrated into the same structure incrementally.
+app.use('/api/admin', createAdminRouter({ pool, logAudit }));
 
 // =========================================================================
 // 5. AUTHORIZATION & VALIDATION GUARDS
@@ -125,43 +133,7 @@ function regenerateSession(req, values) {
     });
 }
 
-async function recordAttendance(eventId, memberId) {
-    let client;
-    try {
-        client = await pool.connect();
-        await client.query('BEGIN');
-        await client.query('SELECT pg_advisory_xact_lock($1, $2)', [eventId, memberId]);
-
-        const event = await client.query("SELECT id FROM events WHERE id = $1 AND status = 'Active' FOR SHARE", [eventId]);
-        if (event.rows.length === 0) {
-            const error = new Error('This service is closed. Check-in is no longer available.');
-            error.code = 'EVENT_CLOSED';
-            throw error;
-        }
-
-        const existing = await client.query(
-            'SELECT m.full_name FROM attendance a JOIN members m ON m.id = a.member_id WHERE a.event_id = $1 AND a.member_id = $2 LIMIT 1',
-            [eventId, memberId]
-        );
-        if (existing.rows.length > 0) {
-            const error = new Error(`${existing.rows[0].full_name} is already checked in for this service.`);
-            error.code = 'ALREADY_CHECKED_IN';
-            throw error;
-        }
-
-        const result = await client.query(
-            'INSERT INTO attendance (event_id, member_id, check_in_time) VALUES ($1, $2, CURRENT_TIMESTAMP) RETURNING id, check_in_time',
-            [eventId, memberId]
-        );
-        await client.query('COMMIT');
-        return result.rows[0];
-    } catch (error) {
-        if (client) await client.query('ROLLBACK').catch(() => {});
-        throw error;
-    } finally {
-        if (client) client.release();
-    }
-}
+const attendanceService = createAttendanceService(pool);
 
 // =========================================================================
 // 6. CORE API ROUTES
@@ -175,6 +147,13 @@ app.get('/health', async (req, res) => {
         console.error('[HEALTH] Database check failed:', error.message);
         res.status(503).json({ ok: false, database: 'unavailable' });
     }
+});
+
+app.get('/metrics', (req, res) => {
+    const expected = process.env.METRICS_TOKEN;
+    const supplied = req.get('authorization')?.replace(/^Bearer\s+/i, '');
+    if (!expected || supplied !== expected) return res.status(404).end();
+    res.type('text/plain').send(metrics.prometheus());
 });
 
 app.post('/api/admin-login', authLimiter, async (req, res) => {
@@ -714,7 +693,7 @@ app.post('/api/attendance', requireMemberAPI, [body('token').trim().notEmpty()],
 
         const memberId = req.session.memberId;
         const memberQuery = await pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]);
-        await recordAttendance(Number(eventId), Number(memberId));
+                await attendanceService.record(Number(eventId), Number(memberId));
         res.json({ success: true, message: `Welcome, ${memberQuery.rows[0].full_name}! You are checked in.` });
     } catch (err) {
         if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
@@ -736,7 +715,7 @@ app.post('/api/admin/attendance/manual', requireAdminAPI, [
         const member = await pool.query('SELECT id, full_name FROM members WHERE id = $1', [memberId]);
         if (member.rows.length === 0) return res.status(404).json({ success: false, message: 'Member not found.' });
 
-        await recordAttendance(Number(activeEvent.rows[0].id), memberId);
+                await attendanceService.record(Number(activeEvent.rows[0].id), memberId);
         logAudit('MANUAL_CHECK_IN', `Admin checked in ${member.rows[0].full_name} for event ${activeEvent.rows[0].id}`);
         res.json({ success: true, message: `${member.rows[0].full_name} checked in.` });
     } catch (err) {
@@ -881,7 +860,7 @@ app.post('/api/attendance/scan', requireAdminAPI, async (req, res) => {
         if (member.rows.length === 0) {
             return res.status(404).json({ success: false, message: "Member not found in database." });
         }
-        await recordAttendance(Number(eventId), Number(member.rows[0].id));
+                await attendanceService.record(Number(eventId), Number(member.rows[0].id));
         
         logAudit('QR_CHECK_IN', `Checked in member: ${member.rows[0].full_name}`);
         res.json({ success: true, member_name: member.rows[0].full_name, message: "Successfully checked in!" });
@@ -1054,7 +1033,7 @@ app.post('/api/attendance/self-checkin', requireMemberAPI, [
         const eventId = Number(decoded.eventId);
         const memberId = Number(req.session.memberId);
         const [receipt, member, event] = await Promise.all([
-            recordAttendance(eventId, memberId),
+            attendanceService.record(eventId, memberId),
             pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]),
             pool.query('SELECT event_type FROM events WHERE id = $1', [eventId])
         ]);
@@ -1082,6 +1061,7 @@ app.post('/api/attendance/self-checkin', requireMemberAPI, [
 // 8. HTML PAGE ROUTING
 // =========================================================================
 app.get('/admin.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+app.get('/admin_management.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin_management.html')));
 app.get('/add_member.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'add_member.html')));
 app.get('/members_list.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'members_list.html')));
 app.get('/projector.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'projector.html')));

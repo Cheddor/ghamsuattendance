@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const logger = require('../services/logger');
+const metrics = require('../services/metrics');
 
 function requestLogging(req, res, next) {
     const suppliedId = req.get('x-request-id');
@@ -18,6 +19,7 @@ function requestLogging(req, res, next) {
             status: res.statusCode,
             duration_ms: Math.round(durationMs)
         });
+        metrics.observeRequest(req.method, req.path, res.statusCode);
     });
     next();
 }

@@ -42,8 +42,14 @@ Do not run the seed command against production until you have deliberately chose
 - `npm test` runs HTTP smoke tests using Node's built-in test runner.
 - `npm run verify` runs both checks.
 - `npm run test:integration` runs the PostgreSQL-backed end-to-end workflow against the disposable database named by `TEST_DB_NAME`.
+- `npm run test:e2e` runs Playwright browser smoke tests for public rendering and protected-page redirects.
+- `node scripts/backup-database.js` creates a retained PostgreSQL custom-format backup; see [deploy/PRODUCTION_CHECKLIST.md](./deploy/PRODUCTION_CHECKLIST.md) for scheduling and restore requirements.
+- `/metrics` exposes protected request counters when `METRICS_TOKEN` is configured.
+- `/admin_management.html` provides protected audit-log viewing and admin-account status management.
 
 The smoke tests cover application boot, public serving, and unauthenticated page protection. The integration suite covers authentication, registration, events, QR self-check-in, duplicate prevention, manual check-in, exports, follow-up contacts, password-reset validation, and event closure. It is opt-in so a normal local test run never mutates a database.
+
+Operational backup and monitoring instructions are in [deploy/PRODUCTION_CHECKLIST.md](./deploy/PRODUCTION_CHECKLIST.md). Scheduled GitHub backups require the PostgreSQL secrets listed in [.github/workflows/database-backup.yml](./.github/workflows/database-backup.yml).
 
 To run it safely, create a disposable PostgreSQL database named in `TEST_DB_NAME`, then run `npm run test:integration`. The suite applies migrations and seed data to that database; never point it at production.
 
