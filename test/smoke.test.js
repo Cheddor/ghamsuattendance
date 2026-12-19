@@ -57,3 +57,12 @@ test('protects the member dashboard', async () => {
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('location'), '/member_login.html');
 });
+
+test('reports database health without exposing credentials', async () => {
+  const response = await fetch(`${baseUrl}/health`);
+  assert.ok([200, 503].includes(response.status));
+  const body = await response.json();
+  assert.equal(typeof body.ok, 'boolean');
+  assert.ok(['connected', 'unavailable'].includes(body.database));
+  assert.equal(Object.prototype.hasOwnProperty.call(body, 'password'), false);
+});

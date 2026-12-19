@@ -1,12 +1,13 @@
 # Database workstream
 
-Database implementation is intentionally deferred to the next phase. Before adding SQL, confirm the domain model used by `server.js`: members, events, attendance, audit logs, follow-up/contact records, and the persistent session table.
+The initial database implementation now matches the domain model used by `server.js`: members, events, attendance, audit logs, and the persistent session table. Run migrations from the project root with `npm run db:migrate`.
 
 The next database deliverable should include:
 
-1. A versioned migration baseline.
-2. A repeatable local/test database setup.
-3. Non-production seed data with known test credentials.
-4. Constraints and indexes for duplicate attendance and event status.
-5. A rollback or recovery procedure.
-6. Integration tests against a disposable PostgreSQL database.
+1. A repeatable local/test database setup in DBeaver or PostgreSQL tooling.
+2. Non-production seed data with known test credentials via `npm run db:seed`.
+3. Constraints and indexes for duplicate attendance and event status.
+4. A rollback or recovery procedure for production operations.
+5. Integration tests against a disposable PostgreSQL database.
+
+The migration runner applies files in `database/migrations/` once and records each filename in `schema_migrations`. It does not delete or reset tables. Back up production before applying future migrations.

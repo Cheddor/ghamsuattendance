@@ -7,8 +7,10 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "check": "node --check server.js && node --check config/db.js && node --check middleware/validatepassword.js && node --check routes/auth.js",
-    "verify": "npm run check && npm test"
+    "check": "node --check server.js && node --check config/db.js && node --check middleware/validatepassword.js && node --check routes/auth.js && node --check database/migrate.js && node --check database/seed.js",
+    "verify": "npm run check && npm test",
+    "db:migrate": "node database/migrate.js",
+    "db:seed": "node database/seed.js"
   },
   "keywords": [],
   "author": "",

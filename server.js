@@ -1,6 +1,5 @@
 require('dotenv').config();
 const express = require('express');
-const { Pool } = require('pg');
 const session = require('express-session');
 const pgSession = require('connect-pg-simple')(session);
 const helmet = require('helmet');
@@ -13,6 +12,7 @@ const QRCode = require('qrcode');
 const { body, validationResult } = require('express-validator');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
+const pool = require('./config/db');
 
 // =========================================================================
 // 1. FAIL-FAST ENVIRONMENT VALIDATION
@@ -30,14 +30,6 @@ const app = express();
 // =========================================================================
 // 2. DATABASE CONNECTION & AUDIT LOGGING
 // =========================================================================
-const pool = new Pool({
-    user: process.env.DB_USER,
-    host: process.env.DB_HOST,
-    database: process.env.DB_NAME,
-    password: process.env.DB_PASSWORD,
-    port: process.env.DB_PORT,
-});
-
 async function logAudit(action, details) {
     try {
         await pool.query('INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)', [action, details]);
@@ -133,10 +125,10 @@ async function recordAttendance(eventId, memberId) {
         await client.query('COMMIT');
         return result.rows[0];
     } catch (error) {
-        await client.query('ROLLBACK').catch(() => {});
+        if (client) await client.query('ROLLBACK').catch(() => {});
         throw error;
     } finally {
-        client.release();
+        if (client) client.release();
     }
 }
 
@@ -158,6 +150,16 @@ const transporter = nodemailer.createTransport({
 // =========================================================================
 // 7. CORE API ROUTES
 // =========================================================================
+
+app.get('/health', async (req, res) => {
+    try {
+        const databaseTime = await pool.checkDatabaseConnection();
+        res.json({ ok: true, database: 'connected', database_time: databaseTime });
+    } catch (error) {
+        console.error('[HEALTH] Database check failed:', error.message);
+        res.status(503).json({ ok: false, database: 'unavailable' });
+    }
+});
 
 app.post('/api/admin-login', authLimiter, (req, res) => {
     if (req.body.password === process.env.ADMIN_PASSWORD) {
@@ -777,7 +779,8 @@ app.post('/api/forgot-password', [body('email').trim().isEmail()], checkValidati
         if (member.rows.length === 0) return res.status(200).json({ success: true, message: "If registered, a reset link was sent." });
 
         const resetToken = jwt.sign({ id: member.rows[0].id }, process.env.JWT_RESET_SECRET, { expiresIn: '15m' });
-        const resetLink = `http://localhost:${process.env.PORT || 8000}/reset-password.html?token=${resetToken}`;
+        const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        const resetLink = `${baseUrl}/reset-password.html?token=${resetToken}`;
         
         await transporter.sendMail({
             from: `"Admin Team" <${process.env.EMAIL_USER}>`,
