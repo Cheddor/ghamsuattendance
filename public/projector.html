@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Member Check-In | GHAMSU Tema</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center px-5 py-8 font-sans">
+    <main class="w-full max-w-5xl text-center">
+        <p class="text-indigo-300 uppercase tracking-[0.35em] text-sm sm:text-base font-bold">GHAMSU TEMA</p>
+        <h1 class="mt-3 text-4xl sm:text-6xl font-black">Scan to mark attendance</h1>
+        <p id="serviceState" class="mx-auto mt-4 w-fit rounded-full bg-gray-700 px-4 py-2 text-sm font-bold">Checking service status…</p>
+        <p id="eventName" class="mt-4 text-xl sm:text-2xl text-slate-300">Connecting to active service…</p>
+
+        <section class="mx-auto mt-8 w-fit rounded-3xl bg-white p-5 sm:p-8 shadow-2xl shadow-indigo-950">
+            <div id="qrcode" class="min-h-[280px] min-w-[280px] sm:min-h-[440px] sm:min-w-[440px] flex items-center justify-center"></div>
+            <p id="loading" class="text-slate-500 font-semibold">Preparing secure check-in code…</p>
+        </section>
+
+        <p id="status" role="status" class="mt-6 text-slate-300">Members can scan the code with their phone camera.</p>
+        <div id="linkPanel" class="hidden mx-auto mt-6 max-w-3xl rounded-xl bg-slate-900 p-4 text-left">
+            <label for="checkinUrl" class="block text-sm font-semibold text-slate-300 mb-2">Member check-in link</label>
+            <div class="flex flex-col sm:flex-row gap-2">
+                <input id="checkinUrl" readonly class="min-w-0 flex-1 rounded-lg bg-slate-800 px-3 py-3 text-sm text-white" />
+                <button id="copyButton" type="button" class="rounded-lg bg-indigo-600 px-5 py-3 font-bold hover:bg-indigo-500">Copy Link</button>
+            </div>
+            <p id="copyStatus" class="mt-2 text-sm text-emerald-300" aria-live="polite"></p>
+        </div>
+        <button type="button" onclick="window.location.href='/admin.html'" class="mt-8 rounded-lg border border-slate-600 px-5 py-3 font-semibold text-slate-200 hover:bg-slate-900">Return to Admin</button>
+    </main>
+
+    <script>
+        let projectorEventId = null;
+
+        async function loadProjector() {
+            const status = document.getElementById('status');
+            const loading = document.getElementById('loading');
+            const serviceState = document.getElementById('serviceState');
+            try {
+                const response = await fetch('/api/events/active/token');
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    const error = new Error(data.message || 'Unable to load active service.');
+                    error.status = response.status;
+                    throw error;
+                }
+
+                projectorEventId = data.event.id;
+                serviceState.textContent = 'SERVICE OPEN';
+                serviceState.className = 'mx-auto mt-4 w-fit rounded-full bg-green-600 px-4 py-2 text-sm font-bold';
+                document.getElementById('eventName').textContent = `${data.event.event_type} · ${new Date(data.event.event_date).toLocaleDateString()}`;
+                document.getElementById('checkinUrl').value = data.url;
+                document.getElementById('linkPanel').classList.remove('hidden');
+                document.getElementById('copyButton').onclick = async () => {
+                    const copyStatus = document.getElementById('copyStatus');
+                    try {
+                        await navigator.clipboard.writeText(data.url);
+                        copyStatus.textContent = 'Link copied. You can share it in WhatsApp.';
+                    } catch (_) {
+                        const input = document.getElementById('checkinUrl');
+                        input.select();
+                        copyStatus.textContent = 'Select and copy the link above to share it.';
+                    }
+                };
+
+                document.getElementById('qrcode').replaceChildren();
+                new QRCode(document.getElementById('qrcode'), {
+                    text: data.url,
+                    width: 440,
+                    height: 440,
+                    colorDark: '#0f172a',
+                    colorLight: '#ffffff',
+                    correctLevel: QRCode.CorrectLevel.H
+                });
+                loading.classList.add('hidden');
+                status.textContent = 'Members can scan the code or use the copied link to check in.';
+            } catch (error) {
+                loading.textContent = 'Check-in code unavailable';
+                status.textContent = error.message;
+                status.classList.add('text-red-300');
+                const isClosed = error.status === 404;
+                serviceState.textContent = isClosed ? 'SERVICE CLOSED' : 'STATUS UNAVAILABLE';
+                serviceState.className = `mx-auto mt-4 w-fit rounded-full px-4 py-2 text-sm font-bold ${isClosed ? 'bg-red-700' : 'bg-amber-600'}`;
+                document.getElementById('qrcode').replaceChildren();
+                document.getElementById('linkPanel').classList.add('hidden');
+            }
+        }
+
+        async function refreshServiceStatus() {
+            try {
+                const response = await fetch('/api/admin/active-service');
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error('Unable to refresh service status.');
+                if (data.event?.status !== 'Active') {
+                    projectorEventId = null;
+                    document.getElementById('serviceState').textContent = 'SERVICE CLOSED';
+                    document.getElementById('serviceState').className = 'mx-auto mt-4 w-fit rounded-full bg-red-700 px-4 py-2 text-sm font-bold';
+                    document.getElementById('eventName').textContent = 'Check-in is closed';
+                    document.getElementById('qrcode').replaceChildren();
+                    document.getElementById('linkPanel').classList.add('hidden');
+                    document.getElementById('status').textContent = 'Please wait for an admin to open the next service.';
+                } else if (String(data.event.id) !== String(projectorEventId)) {
+                    await loadProjector();
+                }
+            } catch (_) {
+                document.getElementById('status').textContent = 'Could not refresh service status. The displayed QR may be outdated; check the connection.';
+            }
+        }
+
+        loadProjector();
+        setInterval(refreshServiceStatus, 10000);
+    </script>
+</body>
+</html>

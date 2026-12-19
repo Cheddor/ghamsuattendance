@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Member Registration</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            blue: '#1e3a8a',
+                            purple: '#7e22ce',
+                            red: '#dc2626'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-50 flex items-center justify-center min-h-screen py-10">
+
+    <div class="bg-white p-8 rounded-lg shadow-md w-full max-w-md border-t-4 border-brand-purple">
+        <h2 class="text-3xl font-bold text-brand-blue mb-2 text-center">Join Us</h2>
+        <p class="text-center text-gray-600 mb-6 text-sm">Create your member account to check in to services.</p>
+        
+        <form id="registerForm" class="space-y-4">
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Full Name</label>
+                <input type="text" id="fullName" required placeholder="John Doe"
+                    class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple">
+            </div>
+
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Email Address</label>
+                <input type="email" id="email" required placeholder="you@example.com"
+                    class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple">
+            </div>
+            
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Password</label>
+                <div class="relative mt-1">
+                    <input type="password" id="password" required placeholder="••••••••"
+                        class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple pr-10">
+                    <button type="button" onclick="togglePassword('password')" class="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-brand-purple focus:outline-none">
+                        <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                        </svg>
+                    </button>
+                </div>
+                <p class="text-xs text-gray-500 mt-1">Must contain 8+ characters, 1 uppercase, 1 lowercase, 1 number, and 1 special character.</p>
+            </div>
+
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Confirm Password</label>
+                <div class="relative mt-1">
+                    <input type="password" id="confirmPassword" required placeholder="••••••••"
+                        class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple pr-10">
+                    <button type="button" onclick="togglePassword('confirmPassword')" class="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-brand-purple focus:outline-none">
+                        <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            
+            <button type="submit" class="w-full bg-brand-purple hover:bg-purple-800 text-white font-bold py-2.5 px-4 rounded-md transition-colors mt-4">
+                Register Account
+            </button>
+            
+            <p id="messageBox" class="text-sm text-center font-bold hidden mt-3"></p>
+        </form>
+
+        <div class="mt-6 border-t pt-6 text-center">
+            <p class="text-sm text-gray-600">
+                Already have an account? <a href="/member_login.html" class="text-brand-blue font-bold hover:underline">Log in here</a>
+            </p>
+        </div>
+    </div>
+
+    <script>
+        // Password Visibility Toggle
+        function togglePassword(inputId) {
+            const input = document.getElementById(inputId);
+            if (input.type === "password") {
+                input.type = "text";
+            } else {
+                input.type = "password";
+            }
+        }
+
+        document.getElementById('registerForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const full_name = document.getElementById('fullName').value;
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            const confirmPassword = document.getElementById('confirmPassword').value;
+            const messageBox = document.getElementById('messageBox');
+
+            // Upgraded Frontend Complexity Check (Allows any special character)
+            const complexityRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).{8,}$/;
+            
+            if (!complexityRegex.test(password)) {
+                messageBox.innerText = "Password must contain at least 8 characters, an uppercase letter, a lowercase letter, a number, and a special character.";
+                messageBox.className = "text-sm text-center font-bold text-brand-red mt-3";
+                messageBox.classList.remove('hidden');
+                return;
+            }
+
+            if (password !== confirmPassword) {
+                messageBox.innerText = "Passwords do not match.";
+                messageBox.className = "text-sm text-center font-bold text-brand-red mt-3";
+                messageBox.classList.remove('hidden');
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ full_name, email, password })
+                });
+
+                const data = await response.json();
+                messageBox.classList.remove('hidden');
+                
+                if (data.success) {
+                    messageBox.innerText = "Registration successful! Redirecting to login...";
+                    messageBox.className = "text-sm text-center font-bold text-green-600 mt-3";
+                    setTimeout(() => window.location.href = '/member_login.html', 2000);
+                } else {
+                    messageBox.innerText = data.message;
+                    messageBox.className = "text-sm text-center font-bold text-brand-red mt-3";
+                }
+            } catch (err) {
+                messageBox.innerText = "Network error occurred.";
+                messageBox.className = "text-sm text-center font-bold text-brand-red mt-3";
+                messageBox.classList.remove('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Manual Check-In</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-gray-50 p-4 font-sans sm:p-8">
+    <main class="mx-auto max-w-3xl">
+        <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+                <h1 class="text-3xl font-black text-indigo-900">Manual Check-In</h1>
+                <p id="serviceStatus" class="mt-1 text-sm text-gray-600">Checking service status…</p>
+            </div>
+            <a href="/admin.html" class="w-fit rounded bg-gray-200 px-4 py-2 font-bold text-gray-800 hover:bg-gray-300">Back to Dashboard</a>
+        </div>
+
+        <section class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm sm:p-6">
+            <label for="memberSearch" class="mb-2 block font-semibold text-gray-800">Find a member</label>
+            <input id="memberSearch" type="search" autocomplete="off" placeholder="Search name or email"
+                class="mb-4 w-full rounded-lg border border-gray-300 px-4 py-3 text-base focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200">
+            <p id="listStatus" class="mb-2 text-sm text-gray-500" role="status">Loading roster…</p>
+            <ul id="rosterList" class="divide-y divide-gray-100">
+                <li class="p-4 text-gray-400">Loading roster…</li>
+            </ul>
+        </section>
+    </main>
+
+    <script>
+        let members = [];
+        const list = document.getElementById('rosterList');
+
+        async function load() {
+            try {
+                const [membersResponse, serviceResponse] = await Promise.all([
+                    fetch('/api/members'),
+                    fetch('/api/admin/active-service')
+                ]);
+                const data = await membersResponse.json();
+                const service = await serviceResponse.json();
+                if (!membersResponse.ok || !data.success) throw new Error(data.message || 'Unable to load member roster.');
+
+                members = data.members;
+                const isOpen = service.success && service.event?.status === 'Active';
+                document.getElementById('serviceStatus').textContent = isOpen
+                    ? `Open: ${service.event.event_type} · ${new Date(`${service.event.event_date}T00:00:00`).toLocaleDateString()}`
+                    : 'No service is currently open. Check-ins are unavailable.';
+                document.getElementById('serviceStatus').className = isOpen ? 'mt-1 text-sm font-semibold text-green-700' : 'mt-1 text-sm font-semibold text-red-700';
+                document.getElementById('memberSearch').disabled = !members.length;
+                renderMembers(document.getElementById('memberSearch').value);
+            } catch (error) {
+                document.getElementById('listStatus').textContent = error.message;
+                list.replaceChildren();
+            }
+        }
+
+        function renderMembers(search = '') {
+            const normalized = search.trim().toLowerCase();
+            const filtered = members.filter(member => `${member.full_name} ${member.email}`.toLowerCase().includes(normalized));
+            list.replaceChildren();
+            document.getElementById('listStatus').textContent = `${filtered.length} of ${members.length} members`;
+
+            if (!filtered.length) {
+                const empty = document.createElement('li');
+                empty.className = 'p-4 text-gray-500';
+                empty.textContent = members.length ? 'No members match that search.' : 'No members found.';
+                list.appendChild(empty);
+                return;
+            }
+
+            filtered.forEach(member => {
+                const row = document.createElement('li');
+                row.className = 'flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between';
+                const identity = document.createElement('div');
+                const name = document.createElement('span');
+                name.className = 'block font-bold text-gray-800';
+                name.textContent = member.full_name;
+                const email = document.createElement('span');
+                email.className = 'block break-all text-sm text-gray-500';
+                email.textContent = member.email;
+                identity.append(name, email);
+
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'min-h-11 rounded-lg bg-green-600 px-5 py-2 font-semibold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300';
+                button.textContent = 'Check In';
+                button.addEventListener('click', () => checkIn(member.id, button));
+                row.append(identity, button);
+                list.appendChild(row);
+            });
+        }
+
+        async function checkIn(memberId, button) {
+            button.disabled = true;
+            button.textContent = 'Processing…';
+            try {
+                const response = await fetch('/api/admin/attendance/manual', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ member_id: memberId })
+                });
+                const result = await response.json();
+                if (response.ok && result.success) {
+                    button.textContent = 'Checked In';
+                    button.className = 'min-h-11 rounded-lg bg-green-100 px-5 py-2 font-semibold text-green-800';
+                    document.getElementById('listStatus').textContent = result.message;
+                    return;
+                }
+                if (response.status === 409 && result.message.includes('already checked in')) {
+                    button.textContent = 'Already Checked In';
+                    button.className = 'min-h-11 rounded-lg bg-gray-100 px-5 py-2 font-semibold text-gray-600';
+                    document.getElementById('listStatus').textContent = result.message;
+                    return;
+                }
+                throw new Error(result.message || 'Check-in failed.');
+            } catch (error) {
+                document.getElementById('listStatus').textContent = error.message;
+                button.disabled = false;
+                button.textContent = 'Try Again';
+            }
+        }
+
+        document.getElementById('memberSearch').addEventListener('input', event => renderMembers(event.target.value));
+        load();
+    </script>
+</body>
+</html>

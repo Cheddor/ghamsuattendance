@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin - Absentee Follow-up</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-gray-50 font-sans">
+    <nav class="bg-blue-900 text-white shadow-md">
+        <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-4">
+            <h1 class="text-xl font-bold tracking-wider">Admin Portal</h1>
+            <button id="logoutButton" class="text-sm font-semibold hover:text-gray-300">Logout</button>
+        </div>
+    </nav>
+    <div class="mb-8 border-b bg-white shadow-sm">
+        <nav class="mx-auto flex max-w-7xl gap-6 overflow-x-auto px-4 py-3">
+            <a href="/admin.html" class="whitespace-nowrap text-gray-600 hover:text-purple-700">Service Dashboard</a>
+            <a href="/add_member.html" class="whitespace-nowrap text-gray-600 hover:text-purple-700">Register Member</a>
+            <a href="/members_list.html" class="whitespace-nowrap text-gray-600 hover:text-purple-700">Member Directory</a>
+            <a href="/followup.html" class="whitespace-nowrap border-b-2 border-blue-900 pb-1 font-bold text-blue-900">Absentee Follow-up</a>
+        </nav>
+    </div>
+    <main class="mx-auto max-w-6xl px-4 pb-12">
+        <section class="rounded-lg border-t-4 border-red-600 bg-white p-4 shadow-md sm:p-6">
+            <div class="mb-5 flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                    <h2 class="text-2xl font-bold text-gray-800">Follow-up Dashboard</h2>
+                    <p id="eventSubtitle" class="mt-1 text-sm text-gray-500">Loading most recent service data…</p>
+                </div>
+                <button id="refreshButton" class="rounded bg-gray-100 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200">Refresh List</button>
+            </div>
+
+            <div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label class="text-sm font-semibold text-gray-700">Search absentees
+                    <input id="memberSearch" type="search" placeholder="Name or email" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal">
+                </label>
+                <label class="text-sm font-semibold text-gray-700">Contact status
+                    <select id="contactFilter" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal">
+                        <option value="all">All absentees</option>
+                        <option value="not_contacted">Not contacted</option>
+                        <option value="contacted">Contacted</option>
+                        <option value="no_response">No response</option>
+                        <option value="follow_up_needed">Follow-up needed</option>
+                        <option value="resolved">Resolved</option>
+                    </select>
+                </label>
+            </div>
+            <p id="pageStatus" class="mb-3 text-sm text-gray-500" role="status"></p>
+            <div class="overflow-x-auto">
+                <table class="w-full min-w-[760px] text-left">
+                    <thead>
+                        <tr class="border-b bg-gray-50 text-xs uppercase tracking-wider text-gray-700">
+                            <th class="px-4 py-3">Member</th>
+                            <th class="px-4 py-3">Contact Status</th>
+                            <th class="px-4 py-3">Last Contact</th>
+                            <th class="px-4 py-3 text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="absenteeTableBody" class="divide-y divide-gray-100 text-sm">
+                        <tr><td colspan="4" class="px-4 py-8 text-center text-gray-500">Loading absentees…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        let eventInfo = null;
+        let absentees = [];
+        const outcomeLabels = {
+            contacted: 'Contacted',
+            no_response: 'No response',
+            follow_up_needed: 'Follow-up needed',
+            resolved: 'Resolved'
+        };
+
+        async function logout() {
+            await fetch('/api/logout', { method: 'POST' });
+            window.location.href = '/admin_login.html';
+        }
+
+        async function loadAbsentees() {
+            const body = document.getElementById('absenteeTableBody');
+            const status = document.getElementById('pageStatus');
+            body.replaceChildren();
+            try {
+                const response = await fetch('/api/attendance/absentees');
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || 'Could not load absentee list.');
+                eventInfo = data.event;
+                absentees = data.absentees || [];
+                document.getElementById('eventSubtitle').textContent = eventInfo
+                    ? `Absentees for ${eventInfo.name} · ${new Date(`${eventInfo.date}T00:00:00`).toLocaleDateString()}`
+                    : 'No services have been recorded yet.';
+                renderAbsentees();
+            } catch (error) {
+                status.textContent = error.message;
+                showEmpty('Failed to load absentees.');
+            }
+        }
+
+        function renderAbsentees() {
+            const body = document.getElementById('absenteeTableBody');
+            const status = document.getElementById('pageStatus');
+            body.replaceChildren();
+            if (!eventInfo) return showEmpty('No service has been recorded yet.');
+            if (!absentees.length) return showEmpty('100% attendance. Everyone was checked in.');
+
+            const query = document.getElementById('memberSearch').value.trim().toLowerCase();
+            const filter = document.getElementById('contactFilter').value;
+            const filtered = absentees.filter(person => {
+                const matchesText = `${person.full_name} ${person.email}`.toLowerCase().includes(query);
+                const contactOutcome = person.last_contact?.outcome;
+                const matchesFilter = filter === 'all' || (filter === 'not_contacted' ? !contactOutcome : contactOutcome === filter);
+                return matchesText && matchesFilter;
+            });
+            status.textContent = `${filtered.length} of ${absentees.length} absentees`;
+            if (!filtered.length) return showEmpty('No absentees match these filters.');
+
+            filtered.forEach(person => body.appendChild(createPersonRows(person)));
+        }
+
+        function createPersonRows(person) {
+            const fragment = document.createDocumentFragment();
+            const row = document.createElement('tr');
+            const memberCell = document.createElement('td');
+            memberCell.className = 'px-4 py-4';
+            const name = document.createElement('p');
+            name.className = 'font-semibold text-gray-800';
+            name.textContent = person.full_name;
+            const email = document.createElement('a');
+            email.className = 'text-gray-600 hover:underline';
+            email.href = `mailto:${encodeURIComponent(person.email)}`;
+            email.textContent = person.email;
+            memberCell.append(name, email);
+
+            const statusCell = document.createElement('td');
+            statusCell.className = 'px-4 py-4';
+            statusCell.textContent = person.last_contact ? outcomeLabels[person.last_contact.outcome] || 'Recorded' : 'Not contacted';
+            const dateCell = document.createElement('td');
+            dateCell.className = 'px-4 py-4 text-gray-600';
+            dateCell.textContent = person.last_contact ? `${new Date(person.last_contact.created_at).toLocaleString()} · ${person.last_contact.contact_method}` : '—';
+
+            const actionCell = document.createElement('td');
+            actionCell.className = 'px-4 py-4 text-right';
+            const actions = document.createElement('div');
+            actions.className = 'flex justify-end gap-2';
+            const previewButton = makeButton('Preview', 'border border-gray-300 text-gray-700 hover:bg-gray-50');
+            previewButton.addEventListener('click', () => previewRow.classList.toggle('hidden'));
+            const emailButton = document.createElement('a');
+            emailButton.className = 'rounded bg-blue-900 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800';
+            emailButton.textContent = 'Open Email';
+            const message = makeMessage(person);
+            emailButton.href = `mailto:${encodeURIComponent(person.email)}?subject=${encodeURIComponent(message.subject)}&body=${encodeURIComponent(message.body)}`;
+            const recordButton = makeButton('Record Contact', 'bg-indigo-700 text-white hover:bg-indigo-800');
+            recordButton.addEventListener('click', () => contactRow.classList.toggle('hidden'));
+            actions.append(previewButton, emailButton, recordButton);
+            actionCell.appendChild(actions);
+            row.append(memberCell, statusCell, dateCell, actionCell);
+
+            const previewRow = document.createElement('tr');
+            previewRow.className = 'hidden bg-blue-50/50';
+            const previewCell = document.createElement('td');
+            previewCell.colSpan = 4;
+            previewCell.className = 'px-4 py-4';
+            const subject = document.createElement('p');
+            subject.className = 'font-semibold text-gray-800';
+            subject.textContent = `Subject: ${message.subject}`;
+            const text = document.createElement('p');
+            text.className = 'mt-2 whitespace-pre-line text-sm text-gray-700';
+            text.textContent = message.body;
+            const copyButton = makeButton('Copy Message', 'mt-3 border border-gray-300 text-gray-700 hover:bg-white');
+            copyButton.addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(`Subject: ${message.subject}\n\n${message.body}`);
+                    copyButton.textContent = 'Copied';
+                } catch (_) { copyButton.textContent = 'Copy unavailable'; }
+            });
+            previewCell.append(subject, text, copyButton);
+            previewRow.appendChild(previewCell);
+
+            const contactRow = document.createElement('tr');
+            contactRow.className = 'hidden bg-indigo-50/50';
+            const contactCell = document.createElement('td');
+            contactCell.colSpan = 4;
+            contactCell.className = 'px-4 py-4';
+            const form = document.createElement('form');
+            form.className = 'grid grid-cols-1 gap-3 sm:grid-cols-4';
+            const method = makeSelect('Contact method', [['email', 'Email'], ['phone', 'Phone'], ['in_person', 'In person']]);
+            const outcome = makeSelect('Outcome', Object.entries(outcomeLabels));
+            const note = document.createElement('input');
+            note.type = 'text';
+            note.maxLength = 500;
+            note.placeholder = 'Optional note';
+            note.className = 'rounded-md border border-gray-300 px-3 py-2';
+            const save = document.createElement('button');
+            save.type = 'submit';
+            save.className = 'rounded-md bg-indigo-700 px-4 py-2 font-semibold text-white hover:bg-indigo-800';
+            save.textContent = 'Save Contact';
+            form.append(method, outcome, note, save);
+            form.addEventListener('submit', event => saveContact(event, person, method.value, outcome.value, note.value, save));
+            contactCell.appendChild(form);
+            contactRow.appendChild(contactCell);
+
+            fragment.append(row, previewRow, contactRow);
+            return fragment;
+        }
+
+        function makeButton(label, classes) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = `rounded px-3 py-2 text-xs font-semibold ${classes}`;
+            button.textContent = label;
+            return button;
+        }
+
+        function makeSelect(label, options) {
+            const select = document.createElement('select');
+            select.setAttribute('aria-label', label);
+            select.className = 'rounded-md border border-gray-300 px-3 py-2';
+            options.forEach(([value, text]) => {
+                const option = document.createElement('option');
+                option.value = value;
+                option.textContent = text;
+                select.appendChild(option);
+            });
+            return select;
+        }
+
+        function makeMessage(person) {
+            return {
+                subject: 'We missed you at our recent service',
+                body: `Hi ${person.full_name},\n\nWe noticed you weren't able to make it to our recent service. We just wanted to check in and make sure everything is okay.\n\nBest regards,\nThe Admin Team`
+            };
+        }
+
+        async function saveContact(event, person, method, outcome, note, button) {
+            event.preventDefault();
+            button.disabled = true;
+            button.textContent = 'Saving…';
+            try {
+                const response = await fetch('/api/followup/contact', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event_id: eventInfo.id, member_id: person.id, contact_method: method, outcome, note })
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || 'Could not save contact record.');
+                person.last_contact = {
+                    outcome: data.contact.outcome,
+                    contact_method: data.contact.contactMethod,
+                    created_at: data.contact.created_at,
+                    note: data.contact.note
+                };
+                renderAbsentees();
+                document.getElementById('pageStatus').textContent = `Contact recorded for ${person.full_name}.`;
+            } catch (error) {
+                document.getElementById('pageStatus').textContent = error.message;
+                button.disabled = false;
+                button.textContent = 'Retry Save';
+            }
+        }
+
+        function showEmpty(text) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 4;
+            cell.className = 'px-4 py-8 text-center text-gray-500';
+            cell.textContent = text;
+            row.appendChild(cell);
+            document.getElementById('absenteeTableBody').appendChild(row);
+        }
+
+        document.getElementById('logoutButton').addEventListener('click', logout);
+        document.getElementById('refreshButton').addEventListener('click', loadAbsentees);
+        document.getElementById('memberSearch').addEventListener('input', renderAbsentees);
+        document.getElementById('contactFilter').addEventListener('change', renderAbsentees);
+        loadAbsentees();
+    </script>
+</body>
+</html>

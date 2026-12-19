@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#1e3a8a">
+    <title>Usher Scanner Portal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <script>
+        tailwind.config = { theme: { extend: { colors: { brand: { blue: '#1e3a8a', purple: '#7e22ce', red: '#dc2626' } } } };
+    </script>
+</head>
+<body class="min-h-screen bg-gray-50 font-sans">
+    <nav class="bg-brand-blue text-white shadow-md">
+        <div class="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-4">
+            <h1 class="text-lg font-bold tracking-wide sm:text-xl">Usher Scanner</h1>
+            <a href="/admin.html" class="whitespace-nowrap text-sm font-semibold hover:text-gray-200">Back to Admin</a>
+        </div>
+    </nav>
+    <main class="mx-auto w-full max-w-3xl px-3 py-5 sm:px-5 sm:py-8">
+        <section id="cardContainer" class="rounded-xl border-t-4 border-brand-blue bg-white p-4 shadow-lg transition-colors sm:p-6">
+            <div class="text-center">
+                <h2 class="text-2xl font-bold text-gray-800">Scan Member QR Code</h2>
+                <p class="mt-2 text-sm text-gray-600">Center the member’s QR code in the camera frame.</p>
+                <p id="serviceStatus" class="mt-3 text-sm font-semibold text-gray-600">Checking service status…</p>
+                <p id="networkStatus" class="mt-1 text-sm text-gray-500" role="status"></p>
+            </div>
+            <div id="reader" class="mx-auto mt-4 w-full max-w-md overflow-hidden rounded-lg border"></div>
+            <div id="feedbackBox" class="mt-4 hidden rounded-lg p-4 text-center" role="status" aria-live="polite">
+                <p id="feedbackTitle" class="text-lg font-bold"></p>
+                <p id="feedbackDetail" class="mt-1 text-sm"></p>
+            </div>
+            <div class="mt-5 rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
+                <span class="font-semibold">Waiting to sync:</span>
+                <span id="queueCount" class="font-bold">0</span>
+                <span id="queueMessage" class="ml-1 text-gray-500"></span>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const QUEUE_KEY = 'ghamsu_usher_pending_scans';
+        let scanner;
+        let activeEventId = localStorage.getItem('ghamsu_usher_event_id');
+        let scanInProgress = false;
+
+        // Keep the browser-native Web Audio chimes: success is 587/880 Hz,
+        // and errors use the existing 150/100 Hz sawtooth buzzer.
+        function playSound(type) {
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            if (type === 'success') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(587.33, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            } else {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(100, audioCtx.currentTime + 0.15);
+                gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.35);
+            }
+        }
+
+        function getQueue() {
+            try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); }
+            catch (_) { return []; }
+        }
+
+        function saveQueue(items) {
+            localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
+            document.getElementById('queueCount').textContent = items.length;
+        }
+
+        function showFeedback(kind, heading, detail) {
+            const box = document.getElementById('feedbackBox');
+            box.className = `mt-4 rounded-lg border p-4 text-center ${kind === 'success' ? 'border-green-300 bg-green-50 text-green-900' : 'border-red-300 bg-red-50 text-red-900'}`;
+            document.getElementById('feedbackTitle').textContent = heading;
+            document.getElementById('feedbackDetail').textContent = detail;
+            playSound(kind);
+        }
+
+        function showQueued(detail) {
+            const box = document.getElementById('feedbackBox');
+            box.className = 'mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-center text-amber-900';
+            document.getElementById('feedbackTitle').textContent = 'Saved on this device';
+            document.getElementById('feedbackDetail').textContent = detail;
+        }
+
+        async function refreshServiceStatus() {
+            const status = document.getElementById('serviceStatus');
+            if (!navigator.onLine) {
+                status.textContent = activeEventId ? 'Offline · scans will queue for this service' : 'Offline · reconnect to load the active service';
+                status.className = 'mt-3 text-sm font-semibold text-amber-700';
+                return;
+            }
+            try {
+                const response = await fetch('/api/admin/active-service');
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || 'Unable to check service status.');
+                if (data.event?.status === 'Active') {
+                    activeEventId = String(data.event.id);
+                    localStorage.setItem('ghamsu_usher_event_id', activeEventId);
+                    status.textContent = `Open · ${data.event.event_type} · ${new Date(`${data.event.event_date}T00:00:00`).toLocaleDateString()}`;
+                    status.className = 'mt-3 text-sm font-semibold text-green-700';
+                } else {
+                    activeEventId = null;
+                    localStorage.removeItem('ghamsu_usher_event_id');
+                    status.textContent = 'No service is open. Start a service from the admin dashboard.';
+                    status.className = 'mt-3 text-sm font-semibold text-red-700';
+                }
+            } catch (error) {
+                status.textContent = `Service status unavailable: ${error.message}`;
+                status.className = 'mt-3 text-sm font-semibold text-red-700';
+            }
+        }
+
+        async function syncQueue() {
+            if (!navigator.onLine) return;
+            const pending = getQueue();
+            if (!pending.length) return;
+            let remaining = [...pending];
+            for (const scan of pending) {
+                try {
+                    const response = await fetch('/api/attendance/scan', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ qr_data: scan.qr_data, event_id: scan.event_id })
+                    });
+                    const result = await response.json();
+                    if (response.ok || response.status === 404 || response.status === 409) {
+                        remaining = remaining.filter(item => item.queue_id !== scan.queue_id);
+                        if (!response.ok) document.getElementById('queueMessage').textContent = result.message || 'Some queued scans needed attention.';
+                    } else if (response.status < 500) {
+                        remaining = remaining.filter(item => item.queue_id !== scan.queue_id);
+                        document.getElementById('queueMessage').textContent = result.message || 'A queued scan could not be accepted.';
+                    }
+                } catch (_) {
+                    break;
+                }
+                saveQueue(remaining);
+            }
+            if (!remaining.length) document.getElementById('queueMessage').textContent = 'All queued scans synced.';
+        }
+
+        async function queueScan(qrData, eventId) {
+            const pending = getQueue();
+            pending.push({ queue_id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, qr_data: qrData, event_id: eventId, queued_at: new Date().toISOString() });
+            saveQueue(pending);
+            showQueued('Check-in is saved locally and will sync when the connection returns.');
+        }
+
+        async function onScanSuccess(decodedText) {
+            if (scanInProgress) return;
+            scanInProgress = true;
+            try { await scanner.clear(); } catch (_) {}
+
+            if (!activeEventId) {
+                showFeedback('error', 'No Open Service', 'Connect to the network and open a service before scanning.');
+            } else if (!navigator.onLine) {
+                await queueScan(decodedText, activeEventId);
+            } else {
+                try {
+                    const response = await fetch('/api/attendance/scan', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ qr_data: decodedText, event_id: activeEventId })
+                    });
+                    const data = await response.json();
+                    if (data.success) showFeedback('success', `Checked In: ${data.member_name}`, data.message);
+                    else showFeedback('error', data.message?.includes('already checked in') ? 'Already Checked In' : 'Check-In Failed', data.message || 'Invalid member code.');
+                } catch (_) {
+                    await queueScan(decodedText, activeEventId);
+                    document.getElementById('queueMessage').textContent = 'Network interruption; the scan was queued.';
+                }
+            }
+
+            setTimeout(() => {
+                scanInProgress = false;
+                startScanner();
+            }, 1800);
+        }
+
+        function startScanner() {
+            scanner = new Html5QrcodeScanner('reader', {
+                fps: 8,
+                qrbox: viewfinderWidth => ({ width: Math.min(viewfinderWidth, 280), height: Math.min(viewfinderWidth, 280) }),
+                rememberLastUsedCamera: true,
+                showTorchButtonIfSupported: true
+            });
+            scanner.render(onScanSuccess, () => {});
+        }
+
+        function updateNetworkStatus() {
+            const status = document.getElementById('networkStatus');
+            status.textContent = navigator.onLine ? 'Online' : 'Offline · queued scans stay on this device until synced';
+            status.className = navigator.onLine ? 'mt-1 text-sm text-green-700' : 'mt-1 text-sm font-semibold text-amber-700';
+        }
+
+        window.addEventListener('online', async () => {
+            updateNetworkStatus();
+            await refreshServiceStatus();
+            await syncQueue();
+        });
+        window.addEventListener('offline', updateNetworkStatus);
+        document.getElementById('queueCount').textContent = getQueue().length;
+        updateNetworkStatus();
+        refreshServiceStatus().then(syncQueue);
+        startScanner();
+        setInterval(async () => { await refreshServiceStatus(); await syncQueue(); }, 15000);
+    </script>
+</body>
+</html>

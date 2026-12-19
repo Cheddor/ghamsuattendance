@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100">
+    <nav class="bg-indigo-700 text-white p-4 flex justify-between items-center shadow">
+        <h1 class="font-bold text-xl tracking-wide">My Profile</h1>
+        <button onclick="logout()" class="bg-indigo-500 hover:bg-indigo-600 px-4 py-2 rounded font-semibold transition">Log Out</button>
+    </nav>
+    
+    <main class="container mx-auto p-4 max-w-3xl mt-8">
+        <section class="bg-white rounded-lg shadow-md p-6 mb-6 border-t-4 border-indigo-500">
+            <h2 class="text-xl font-bold text-gray-800">Check in to a service</h2>
+            <p class="mt-2 text-sm text-gray-600">Scan the projector QR code, or paste the service check-in link shared by an usher.</p>
+            <form id="checkinLinkForm" class="mt-4 flex flex-col sm:flex-row gap-2">
+                <input id="checkinLink" type="text" inputmode="url" autocomplete="url" required placeholder="Paste the service check-in link"
+                    class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <button type="submit" class="rounded-md bg-indigo-700 px-5 py-2 font-bold text-white hover:bg-indigo-800">Continue</button>
+            </form>
+            <p id="checkinLinkError" class="mt-2 hidden text-sm text-red-600" role="alert"></p>
+        </section>
+
+        <div class="bg-white rounded-lg shadow-md p-6 mb-6 border-l-4 border-indigo-500">
+            <h2 id="memberName" class="text-3xl font-bold text-gray-800 mb-1">Loading Profile...</h2>
+            <p id="memberEmail" class="text-gray-500 font-medium tracking-wide">---</p>
+        </div>
+
+        <section class="mb-6 rounded-lg border-t-4 border-amber-500 bg-white p-6 shadow-md">
+            <h2 class="text-lg font-bold text-gray-800">Report incorrect profile information</h2>
+            <p class="mt-1 text-sm text-gray-600">Tell the admin team what needs correcting. They will review your request.</p>
+            <form id="profileCorrectionForm" class="mt-3">
+                <label for="profileCorrectionMessage" class="sr-only">Describe the correction needed</label>
+                <textarea id="profileCorrectionMessage" required minlength="5" maxlength="1000" rows="3" placeholder="For example: My email address has changed…"
+                    class="w-full rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-400"></textarea>
+                <div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <button type="submit" class="rounded-md bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-700">Send correction request</button>
+                    <p id="profileCorrectionStatus" class="text-sm text-gray-600" role="status"></p>
+                </div>
+            </form>
+        </section>
+        
+        <div class="bg-white rounded-lg shadow-md">
+            <div class="p-4 border-b bg-gray-50 rounded-t-lg">
+                <h2 class="font-bold text-gray-700">Attendance History</h2>
+                <p class="text-sm text-gray-500 mt-1">Your recorded service check-ins.</p>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left">
+                    <thead class="text-xs uppercase tracking-wide text-gray-500 bg-white">
+                        <tr>
+                            <th scope="col" class="px-4 py-3">Service</th>
+                            <th scope="col" class="px-4 py-3">Date</th>
+                            <th scope="col" class="px-4 py-3">Check-in Time</th>
+                        </tr>
+                    </thead>
+                    <tbody id="historyBody" class="divide-y divide-gray-100">
+                        <tr><td colspan="3" class="px-4 py-5 text-sm text-gray-400">Fetching records…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        document.getElementById('checkinLinkForm').addEventListener('submit', (event) => {
+            event.preventDefault();
+            const entered = document.getElementById('checkinLink').value.trim();
+            const error = document.getElementById('checkinLinkError');
+            let token = entered;
+
+            try {
+                if (/^https?:\/\//i.test(entered)) {
+                    token = new URL(entered).searchParams.get('token') || '';
+                }
+            } catch (_) {
+                token = '';
+            }
+
+            if (!token) {
+                error.textContent = 'Paste a valid service link containing a check-in token.';
+                error.classList.remove('hidden');
+                return;
+            }
+            window.location.href = `/sign-in.html?token=${encodeURIComponent(token)}`;
+        });
+
+        document.getElementById('profileCorrectionForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            const status = document.getElementById('profileCorrectionStatus');
+            const message = document.getElementById('profileCorrectionMessage').value.trim();
+            status.textContent = 'Sending request…';
+            try {
+                const response = await fetch('/api/member/profile-correction', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message })
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.message || 'Could not send request.');
+                status.textContent = result.message;
+                document.getElementById('profileCorrectionMessage').value = '';
+            } catch (error) {
+                status.textContent = error.message;
+                status.className = 'text-sm text-red-700';
+            }
+        });
+
+        async function loadProfile() {
+            try {
+                // Fetch secure identity from the server session
+                const res = await fetch('/api/me');
+                const data = await res.json();
+                
+                if (!data.success) { 
+                    window.location.href = 'member_login.html'; 
+                    return; 
+                }
+                
+                document.getElementById('memberName').textContent = data.member.full_name;
+                document.getElementById('memberEmail').textContent = data.member.email;
+
+                loadHistory();
+            } catch (err) {
+                window.location.href = 'member_login.html';
+            }
+        }
+
+        async function loadHistory() {
+            try {
+                const res = await fetch('/api/attendance/me');
+                const data = await res.json();
+                const tableBody = document.getElementById('historyBody');
+                tableBody.replaceChildren();
+                
+                if (data.success && data.history.length > 0) {
+                    data.history.forEach(r => {
+                        const row = document.createElement('tr');
+                        row.className = 'text-sm text-gray-700';
+                        const service = document.createElement('td');
+                        service.className = 'px-4 py-3 font-semibold';
+                        service.textContent = r.event_type;
+                        const date = document.createElement('td');
+                        date.className = 'px-4 py-3';
+                        date.textContent = new Date(`${r.event_date}T00:00:00`).toLocaleDateString();
+                        const time = document.createElement('td');
+                        time.className = 'px-4 py-3';
+                        time.textContent = new Date(r.check_in_time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+                        row.append(service, date, time);
+                        tableBody.appendChild(row);
+                    });
+                } else {
+                    const row = document.createElement('tr');
+                    const cell = document.createElement('td');
+                    cell.colSpan = 3;
+                    cell.className = 'px-4 py-5 text-sm text-gray-500';
+                    cell.textContent = 'No attendance records found yet.';
+                    row.appendChild(cell);
+                    tableBody.appendChild(row);
+                }
+            } catch (err) {
+                const tableBody = document.getElementById('historyBody');
+                tableBody.replaceChildren();
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 3;
+                cell.className = 'px-4 py-5 text-sm text-red-500';
+                cell.textContent = 'Failed to load history.';
+                row.appendChild(cell);
+                tableBody.appendChild(row);
+            }
+        }
+
+        async function logout() {
+            await fetch('/api/logout', { method: 'POST' });
+            window.location.href = 'member_login.html';
+        }
+
+        loadProfile();
+    </script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+const assert = require('node:assert/strict');
+const { after, before, test } = require('node:test');
+const { spawn } = require('node:child_process');
+
+const port = 18000 + Math.floor(Math.random() * 1000);
+const baseUrl = `http://127.0.0.1:${port}`;
+let server;
+
+function waitForServer(child) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Server did not start within 10 seconds')), 10000);
+    let output = '';
+    const onData = (chunk) => {
+      output += chunk.toString();
+      if (output.includes(`http://localhost:${port}`)) {
+        clearTimeout(timeout);
+        resolve();
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.once('error', (error) => { clearTimeout(timeout); reject(error); });
+    child.once('exit', (code) => {
+      if (code !== null && code !== 0) {
+        clearTimeout(timeout);
+        reject(new Error(`Server exited with code ${code}: ${output}`));
+      }
+    });
+  });
+}
+
+before(async () => {
+  server = spawn(process.execPath, ['server.js'], {
+    cwd: process.cwd(),
+    env: { ...process.env, PORT: String(port), NODE_ENV: 'test' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  await waitForServer(server);
+});
+
+after(() => { if (server && !server.killed) server.kill(); });
+
+test('serves the public landing page', async () => {
+  const response = await fetch(`${baseUrl}/`);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /GSPro|Attendance|Welcome/i);
+});
+
+test('protects the admin dashboard', async () => {
+  const response = await fetch(`${baseUrl}/admin.html`, { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin_login.html');
+});
+
+test('protects the member dashboard', async () => {
+  const response = await fetch(`${baseUrl}/member_dashboard.html`, { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/member_login.html');
+});

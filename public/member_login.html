@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Member Portal Login</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            blue: '#1e3a8a',
+                            purple: '#7e22ce',
+                            red: '#dc2626'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-50 flex items-center justify-center min-h-screen">
+
+    <div class="bg-white p-8 rounded-lg shadow-md w-full max-w-md">
+        <h2 class="text-3xl font-bold text-brand-blue mb-8 text-center">Member Portal</h2>
+        
+        <form id="loginForm" class="space-y-5">
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Email Address</label>
+                <input type="email" id="email" required placeholder="you@example.com"
+                    class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple">
+            </div>
+            
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Password</label>
+                <input type="password" id="password" required placeholder="••••••••"
+                    class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple">
+            </div>
+            
+            <button type="submit" class="w-full bg-brand-blue hover:bg-blue-800 text-white font-bold py-2.5 px-4 rounded-md transition-colors">
+                Log In
+            </button>
+            
+            <p id="errorMessage" class="text-brand-red text-sm text-center hidden"></p>
+        </form>
+
+        <div class="mt-6 border-t pt-6 text-center flex flex-col space-y-3">
+            <a href="/reset-password.html" class="text-sm text-brand-purple hover:underline font-medium">Forgot Password?</a>
+            <p class="text-sm text-gray-600">
+                New here? <a href="/register.html" class="text-brand-blue font-bold hover:underline">Create an account</a>
+            </p>
+        </div>
+    </div>
+
+    <script>
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            const errorBox = document.getElementById('errorMessage');
+
+            try {
+                const response = await fetch('/api/member-login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+
+                const data = await response.json();
+                
+                if (data.success) {
+                    const requestedPath = new URLSearchParams(window.location.search).get('returnTo');
+                    const safeReturnPath = requestedPath && requestedPath.startsWith('/') && !requestedPath.startsWith('//')
+                        ? requestedPath
+                        : '/member_dashboard.html';
+                    window.location.href = safeReturnPath;
+                } else {
+                    errorBox.innerText = data.message || "Invalid credentials";
+                    errorBox.classList.remove('hidden');
+                }
+            } catch (err) {
+                errorBox.innerText = "Network error occurred.";
+                errorBox.classList.remove('hidden');
+            }
+        });
+    </script>
+</body>
+</html>

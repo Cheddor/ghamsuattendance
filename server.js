@@ -1,0 +1,1043 @@
+require('dotenv').config();
+const express = require('express');
+const { Pool } = require('pg');
+const session = require('express-session');
+const pgSession = require('connect-pg-simple')(session);
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const cors = require('cors');
+const path = require('path');
+const bcrypt = require('bcrypt');
+const crypto = require('crypto');
+const QRCode = require('qrcode');
+const { body, validationResult } = require('express-validator');
+const jwt = require('jsonwebtoken');
+const nodemailer = require('nodemailer');
+
+// =========================================================================
+// 1. FAIL-FAST ENVIRONMENT VALIDATION
+// =========================================================================
+const requiredEnv = ['DB_USER', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT', 'SESSION_SECRET', 'ADMIN_PASSWORD', 'EMAIL_USER', 'EMAIL_PASS', 'JWT_RESET_SECRET'];
+const missingEnv = requiredEnv.filter(key => !process.env[key]);
+
+if (missingEnv.length > 0) {
+    console.error(`[FATAL ERROR] Missing required .env variables: ${missingEnv.join(', ')}`);
+    process.exit(1); 
+}
+
+const app = express();
+
+// =========================================================================
+// 2. DATABASE CONNECTION & AUDIT LOGGING
+// =========================================================================
+const pool = new Pool({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST,
+    database: process.env.DB_NAME,
+    password: process.env.DB_PASSWORD,
+    port: process.env.DB_PORT,
+});
+
+async function logAudit(action, details) {
+    try {
+        await pool.query('INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)', [action, details]);
+        console.log(`\x1b[33m[AUDIT]\x1b[0m ${action}: ${details}`);
+    } catch (err) {
+        console.error("Failed to write to audit log.", err);
+    }
+}
+
+// =========================================================================
+// 3. SECURITY MIDDLEWARE 
+// =========================================================================
+app.use(helmet({
+    contentSecurityPolicy: {
+        directives: {
+            defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com", "https://cdnjs.cloudflare.com", "https://unpkg.com"],
+            scriptSrcAttr: ["'unsafe-inline'"],
+            styleSrc: ["'self'", "'unsafe-inline'"],
+            imgSrc: ["'self'", "data:"], 
+            connectSrc: ["'self'"]
+        },
+    },
+}));
+
+app.use(express.json({ limit: '10kb' })); 
+app.use(cors({ origin: 'http://localhost:8000', credentials: true }));
+
+const globalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 500 });
+app.use('/api/', globalLimiter);
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5 });
+
+// =========================================================================
+// 4. PERSISTENT POSTGRESQL SESSIONS
+// =========================================================================
+app.use(session({
+    store: new pgSession({ pool: pool, tableName: 'session', createTableIfMissing: false }),
+    secret: process.env.SESSION_SECRET,
+    resave: false, saveUninitialized: false, name: 'ghamsu_sid', 
+    cookie: { maxAge: 1000 * 60 * 60 * 8, secure: process.env.NODE_ENV === 'production', httpOnly: true, sameSite: 'lax' }
+}));
+
+// =========================================================================
+// 5. AUTHORIZATION & VALIDATION GUARDS
+// =========================================================================
+const requireAdminAPI = (req, res, next) => {
+    if (req.session && req.session.isAdmin) return next();
+    res.status(403).json({ success: false, message: "Admin access required." });
+};
+
+const requireMemberAPI = (req, res, next) => {
+    if (req.session && req.session.memberId) return next();
+    res.status(403).json({ success: false, message: "Member authentication required." });
+};
+
+const requireAdminPage = (req, res, next) => req.session.isAdmin ? next() : res.redirect('/admin_login.html');
+const requireMemberPage = (req, res, next) => req.session.memberId ? next() : res.redirect('/member_login.html');
+
+const checkValidation = (req, res, next) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    next();
+};
+
+async function recordAttendance(eventId, memberId) {
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock($1, $2)', [eventId, memberId]);
+
+        const event = await client.query("SELECT id FROM events WHERE id = $1 AND status = 'Active' FOR SHARE", [eventId]);
+        if (event.rows.length === 0) {
+            const error = new Error('This service is closed. Check-in is no longer available.');
+            error.code = 'EVENT_CLOSED';
+            throw error;
+        }
+
+        const existing = await client.query(
+            'SELECT m.full_name FROM attendance a JOIN members m ON m.id = a.member_id WHERE a.event_id = $1 AND a.member_id = $2 LIMIT 1',
+            [eventId, memberId]
+        );
+        if (existing.rows.length > 0) {
+            const error = new Error(`${existing.rows[0].full_name} is already checked in for this service.`);
+            error.code = 'ALREADY_CHECKED_IN';
+            throw error;
+        }
+
+        const result = await client.query(
+            'INSERT INTO attendance (event_id, member_id, check_in_time) VALUES ($1, $2, CURRENT_TIMESTAMP) RETURNING id, check_in_time',
+            [eventId, memberId]
+        );
+        await client.query('COMMIT');
+        return result.rows[0];
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+// =========================================================================
+// 6. EMAIL TRANSPORTER (REPLACING SMS)
+// =========================================================================
+const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS
+    },
+    // ADD THIS TLS BLOCK TO BYPASS LOCAL CERTIFICATE INTERCEPTION:
+    tls: {
+        rejectUnauthorized: false
+    }
+});
+
+// =========================================================================
+// 7. CORE API ROUTES
+// =========================================================================
+
+app.post('/api/admin-login', authLimiter, (req, res) => {
+    if (req.body.password === process.env.ADMIN_PASSWORD) {
+        req.session.isAdmin = true;
+        logAudit('ADMIN_LOGIN', `Admin authenticated from IP: ${req.ip}`);
+        res.json({ success: true });
+    } else {
+        logAudit('ADMIN_LOGIN_FAILED', `Failed attempt from IP: ${req.ip}`);
+        res.status(401).json({ success: false, message: "Invalid credentials." });
+    }
+});
+
+app.post('/api/member-login', authLimiter, [
+    body('email').trim().escape().notEmpty(), // Switched to email for consistency with recovery
+    body('password').trim().notEmpty()
+], checkValidation, async (req, res) => {
+    try {
+        const { email, password } = req.body;
+        const memberQuery = await pool.query('SELECT id, password FROM members WHERE email = $1', [email]);
+        if (memberQuery.rows.length === 0) return res.status(404).json({ success: false, message: "Account not found." });
+        
+        const isMatch = await bcrypt.compare(password, memberQuery.rows[0].password);
+        if (!isMatch) return res.status(401).json({ success: false, message: "Incorrect password." });
+        
+        req.session.memberId = memberQuery.rows[0].id;
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ success: false }); }
+});
+
+// PUBLIC MEMBER REGISTRATION ROUTE
+app.post('/api/register', [
+    body('full_name').trim().escape().notEmpty().withMessage('Full name is required.'),
+    body('email').trim().isEmail().withMessage('Valid email is required.'),
+    // UPDATED REGEX BELOW
+    body('password').matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).{8,}$/)
+        .withMessage('Password must have uppercase, lowercase, number, and special character.')
+], checkValidation, async (req, res) => {
+    try {
+        const { full_name, email, password } = req.body;
+        const hashedPassword = await bcrypt.hash(password, 10);
+        
+        await pool.query(
+            'INSERT INTO members (full_name, email, password) VALUES ($1, $2, $3)', 
+            [full_name, email, hashedPassword]
+        );
+        
+        logAudit('MEMBER_REGISTERED_PUBLIC', `New member self-registered: ${full_name} (${email})`);
+        res.json({ success: true, message: "Registration successful!" });
+    } catch (err) {
+        if (err.code === '23505') {
+            return res.status(400).json({ success: false, message: "This email is already registered." });
+        }
+        console.error("Registration Error:", err);
+        res.status(500).json({ success: false, message: "Server error during registration." });
+    }
+});
+
+app.post('/api/logout', (req, res) => {
+    if (req.session.isAdmin) logAudit('ADMIN_LOGOUT', 'Admin logged out manually.');
+    req.session.destroy();
+    res.clearCookie('ghamsu_sid');
+    res.json({ success: true });
+});
+
+app.get('/api/me', requireMemberAPI, async (req, res) => {
+    try {
+        const memberQuery = await pool.query('SELECT id, full_name, email FROM members WHERE id = $1', [req.session.memberId]);
+        if (memberQuery.rows.length === 0) return res.status(404).json({ success: false });
+        res.json({ success: true, member: memberQuery.rows[0] });
+    } catch (err) { res.status(500).json({ success: false }); }
+});
+
+// Attendance history for the currently authenticated member only.
+app.get('/api/attendance/me', requireMemberAPI, async (req, res) => {
+    try {
+        const history = await pool.query(`
+            SELECT e.event_type, e.event_date, a.check_in_time
+            FROM attendance a
+            JOIN events e ON e.id = a.event_id
+            WHERE a.member_id = $1
+            ORDER BY a.check_in_time DESC, a.id DESC
+        `, [req.session.memberId]);
+
+        res.json({ success: true, history: history.rows });
+    } catch (err) {
+        console.error('Member attendance history error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load attendance history.' });
+    }
+});
+
+app.post('/api/member/profile-correction', requireMemberAPI, [
+    body('message').trim().isLength({ min: 5, max: 1000 }).withMessage('Describe the profile correction in 5 to 1000 characters.')
+], checkValidation, async (req, res) => {
+    try {
+        const member = await pool.query('SELECT id, full_name, email FROM members WHERE id = $1', [req.session.memberId]);
+        if (member.rows.length === 0) return res.status(404).json({ success: false, message: 'Member account not found.' });
+        const details = {
+            memberId: member.rows[0].id,
+            memberName: member.rows[0].full_name,
+            memberEmail: member.rows[0].email,
+            message: req.body.message
+        };
+        await pool.query(
+            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
+            ['PROFILE_CORRECTION_REQUESTED', JSON.stringify(details)]
+        );
+        res.json({ success: true, message: 'Your profile correction request was sent to the admin team.' });
+    } catch (err) {
+        console.error('Profile correction request error:', err);
+        res.status(500).json({ success: false, message: 'Could not send your request. Please try again.' });
+    }
+});
+
+app.post('/api/admin/attendance/:id/correction', requireAdminAPI, [
+    body('reason').trim().isLength({ min: 5, max: 500 }).withMessage('Enter a correction reason between 5 and 500 characters.')
+], checkValidation, async (req, res) => {
+    const attendanceId = Number(req.params.id);
+    if (!Number.isSafeInteger(attendanceId) || attendanceId < 1) {
+        return res.status(400).json({ success: false, message: 'Invalid attendance record ID.' });
+    }
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const record = await client.query(`
+            SELECT a.id, a.event_id, a.member_id, m.full_name, e.event_type
+            FROM attendance a
+            JOIN members m ON m.id = a.member_id
+            JOIN events e ON e.id = a.event_id
+            WHERE a.id = $1
+            FOR UPDATE OF a
+        `, [attendanceId]);
+
+        if (record.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, message: 'Attendance record not found.' });
+        }
+
+        const removed = record.rows[0];
+        await client.query('SELECT pg_advisory_xact_lock($1, $2)', [removed.event_id, removed.member_id]);
+        await client.query('DELETE FROM attendance WHERE id = $1', [attendanceId]);
+        await client.query(
+            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
+            ['ATTENDANCE_CORRECTED', `Removed attendance record ${attendanceId} for ${removed.full_name} from ${removed.event_type} (event ${removed.event_id}); reason: ${req.body.reason}`]
+        );
+        await client.query('COMMIT');
+
+        res.json({ success: true, message: `Attendance corrected for ${removed.full_name}.` });
+    } catch (err) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        console.error('Attendance correction error:', err);
+        res.status(500).json({ success: false, message: 'Could not correct attendance. No change was saved.' });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+app.post('/api/members', requireAdminAPI, [
+    body('full_name').trim().escape().notEmpty().withMessage('Full name is required.'),
+    body('email').trim().isEmail().withMessage('Valid email is required.'),
+    body('password').matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
+        .withMessage('Password must have uppercase, lowercase, number, and special character.')
+], checkValidation, async (req, res) => {
+    try {
+        const { full_name, email, password } = req.body;
+        const hashedPassword = await bcrypt.hash(password, 10);
+        await pool.query('INSERT INTO members (full_name, email, password) VALUES ($1, $2, $3)', [full_name, email, hashedPassword]);
+        logAudit('MEMBER_REGISTERED', `Registered new member: ${full_name} (${email})`);
+        res.json({ success: true, message: "Member registered successfully!" });
+    } catch (err) {
+        if (err.code === '23505') return res.status(400).json({ success: false, message: "Email already registered." });
+        res.status(500).json({ success: false, message: "Server error." });
+    }
+});
+
+// STRICT DAY VALIDATION FOR EVENTS
+app.post('/api/events', requireAdminAPI, [
+    body('event_type').trim().escape().notEmpty()
+], checkValidation, async (req, res) => {
+    try {
+        const { event_type } = req.body;
+        const today = new Date().getDay(); // 0 = Sunday, 1 = Monday, 2 = Tuesday
+        
+        const strictDays = {
+            'Sunday Service': 0,
+            'Monday Service': 1,
+            'Tuesday Service': 2
+        };
+
+        if (strictDays[event_type] !== undefined && strictDays[event_type] !== today) {
+            return res.status(400).json({ success: false, message: `Cannot start a ${event_type} today. Please check the calendar.` });
+        }
+
+        const newEvent = await pool.query('INSERT INTO events (event_type) VALUES ($1) RETURNING *', [event_type]);
+        logAudit('EVENT_STARTED', `Started new event: ${event_type} (ID: ${newEvent.rows[0].id})`);
+        res.json({ success: true, message: "Event started!", event: newEvent.rows[0] });
+    } catch (err) { res.status(500).json({ success: false, message: "Failed to start event." }); }
+});
+
+// END ATTENDANCE TOGGLE
+app.post('/api/events/:id/end', requireAdminAPI, async (req, res) => {
+    try {
+        const { id } = req.params;
+        await pool.query("UPDATE events SET status = 'Closed' WHERE id = $1", [id]);
+        logAudit('EVENT_ENDED', `Closed check-in for event ID: ${id}`);
+        res.json({ success: true, message: "Attendance closed. No further check-ins accepted." });
+    } catch (err) { res.status(500).json({ success: false }); }
+});
+
+const ExcelJS = require('exceljs');
+
+// EXPORT ATTENDANCE TO EXCEL
+app.get('/api/events/:id/export', requireAdminAPI, async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        // 1. Fetch event details for the filename
+        const eventQuery = await pool.query('SELECT event_type, created_at FROM events WHERE id = $1', [id]);
+        if (eventQuery.rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Event not found." });
+        }
+        const event = eventQuery.rows[0];
+        const eventDate = new Date(event.created_at).toISOString().split('T')[0];
+
+        // 2. Fetch all checked-in members for this specific event
+        const attendanceQuery = await pool.query(`
+            SELECT m.full_name, m.email, a.check_in_time 
+            FROM attendance a 
+            JOIN members m ON a.member_id = m.id 
+            WHERE a.event_id = $1 
+            ORDER BY a.check_in_time ASC
+        `, [id]);
+
+        // 3. Initialize the Excel Workbook
+        const workbook = new ExcelJS.Workbook();
+        const worksheet = workbook.addWorksheet('Attendance Report');
+
+        // 4. Define the Columns
+        worksheet.columns = [
+            { header: 'Full Name', key: 'full_name', width: 25 },
+            { header: 'Email Address', key: 'email', width: 30 },
+            { header: 'Check-in Time', key: 'check_in_time', width: 20 }
+        ];
+
+        // Style the Header Row (Deep Blue background, White text to match UI)
+        worksheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        worksheet.getRow(1).fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: 'FF1E3A8A' } // Tailwind brand-blue
+        };
+
+        // 5. Populate the Rows
+        attendanceQuery.rows.forEach(record => {
+            worksheet.addRow({
+                full_name: record.full_name,
+                email: record.email,
+                check_in_time: new Date(record.check_in_time).toLocaleTimeString()
+            });
+        });
+
+        // 6. Set Response Headers to trigger a file download
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="Attendance_${event.event_type}_${eventDate}.xlsx"`);
+
+        // 7. Write the file to the response stream
+        await workbook.xlsx.write(res);
+        res.end();
+
+        logAudit('EXCEL_EXPORT', `Exported attendance for event ID: ${id}`);
+    } catch (err) {
+        console.error("Excel Export Error:", err);
+        res.status(500).json({ success: false, message: "Failed to generate Excel report." });
+    }
+});
+
+app.get('/api/admin/attendance/export', requireAdminAPI, async (req, res) => {
+    const eventType = typeof req.query.event_type === 'string' && req.query.event_type ? req.query.event_type : null;
+    const startDate = typeof req.query.start_date === 'string' && req.query.start_date ? req.query.start_date : null;
+    const endDate = typeof req.query.end_date === 'string' && req.query.end_date ? req.query.end_date : null;
+    const validDate = value => {
+        if (!value) return true;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const parsed = new Date(`${value}T00:00:00Z`);
+        return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    };
+
+    if ((eventType && eventType.length > 50) || !validDate(startDate) || !validDate(endDate) || (startDate && endDate && startDate > endDate)) {
+        return res.status(400).json({ success: false, message: 'Choose a valid service type and date range.' });
+    }
+
+    try {
+        const records = await pool.query(`
+            SELECT m.full_name, m.email, e.event_type, e.event_date, a.check_in_time
+            FROM attendance a
+            JOIN members m ON m.id = a.member_id
+            JOIN events e ON e.id = a.event_id
+            WHERE ($1::varchar IS NULL OR e.event_type = $1)
+              AND ($2::date IS NULL OR e.event_date >= $2::date)
+              AND ($3::date IS NULL OR e.event_date <= $3::date)
+            ORDER BY e.event_date DESC, e.id DESC, a.check_in_time ASC
+        `, [eventType, startDate, endDate]);
+
+        const workbook = new ExcelJS.Workbook();
+        const worksheet = workbook.addWorksheet('Attendance');
+        worksheet.columns = [
+            { header: 'Full Name', key: 'full_name', width: 28 },
+            { header: 'Email', key: 'email', width: 34 },
+            { header: 'Service', key: 'event_type', width: 22 },
+            { header: 'Event Date', key: 'event_date', width: 16 },
+            { header: 'Check-In Time', key: 'check_in_time', width: 24 }
+        ];
+        worksheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        worksheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+        records.rows.forEach(record => worksheet.addRow({
+            full_name: record.full_name,
+            email: record.email,
+            event_type: record.event_type,
+            event_date: new Date(`${record.event_date}T00:00:00`).toLocaleDateString(),
+            check_in_time: new Date(record.check_in_time).toLocaleString()
+        }));
+
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', 'attachment; filename="Attendance_Filtered.xlsx"');
+        await workbook.xlsx.write(res);
+        res.end();
+        logAudit('FILTERED_ATTENDANCE_EXPORT', `Exported ${records.rows.length} attendance records; type=${eventType || 'all'}, from=${startDate || 'any'}, to=${endDate || 'any'}`);
+    } catch (err) {
+        console.error('Filtered attendance export error:', err);
+        if (!res.headersSent) res.status(500).json({ success: false, message: 'Failed to generate attendance export.' });
+    }
+});
+
+app.get('/api/events', requireAdminAPI, async (req, res) => {
+    try {
+        const recentEvents = await pool.query('SELECT * FROM events ORDER BY created_at DESC LIMIT 5');
+        res.json({ success: true, events: recentEvents.rows });
+    } catch (err) { res.status(500).json({ success: false }); }
+});
+
+app.get('/api/admin/stats', requireAdminAPI, async (req, res) => {
+    try {
+        const period = req.query.period === 'monthly' ? 'month' : 'week';
+        const lookback = period === 'month' ? '12 months' : '8 weeks';
+        const [memberCount, activeService, trends, recentServices, goalResult] = await Promise.all([
+            pool.query('SELECT COUNT(*)::int AS total FROM members'),
+            pool.query(`
+                SELECT e.id, e.event_type, e.event_date, COUNT(a.id)::int AS check_ins
+                FROM events e
+                LEFT JOIN attendance a ON a.event_id = e.id
+                WHERE e.status = 'Active'
+                GROUP BY e.id
+                ORDER BY e.id DESC
+                LIMIT 1
+            `),
+            pool.query(`
+                SELECT DATE_TRUNC('${period}', e.event_date)::date AS period_start, COUNT(a.id)::int AS check_ins
+                FROM events e
+                LEFT JOIN attendance a ON a.event_id = e.id
+                WHERE e.event_date >= CURRENT_DATE - INTERVAL '${lookback}'
+                GROUP BY period_start
+                ORDER BY period_start ASC
+            `),
+            pool.query(`
+                SELECT e.id, e.event_type, e.event_date, COUNT(a.id)::int AS check_ins
+                FROM events e
+                LEFT JOIN attendance a ON a.event_id = e.id
+                GROUP BY e.id
+                ORDER BY e.event_date DESC, e.id DESC
+                LIMIT 2
+            `),
+            pool.query("SELECT details FROM audit_logs WHERE action_type = 'ATTENDANCE_GOAL_SET' ORDER BY id DESC LIMIT 1")
+        ]);
+
+        res.json({
+            success: true,
+            period,
+            totalMembers: memberCount.rows[0].total,
+            attendanceGoal: goalResult.rows.length ? Number.parseInt(goalResult.rows[0].details, 10) : 100,
+            activeService: activeService.rows[0] || null,
+            trends: trends.rows,
+            recentServices: recentServices.rows.reverse()
+        });
+    } catch (err) {
+        console.error('Admin statistics error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load dashboard statistics.' });
+    }
+});
+
+app.post('/api/admin/attendance-goal', requireAdminAPI, [
+    body('goal').isInt({ min: 1, max: 100000 }).withMessage('Attendance target must be between 1 and 100,000.')
+], checkValidation, async (req, res) => {
+    try {
+        const goal = Number(req.body.goal);
+        await pool.query(
+            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
+            ['ATTENDANCE_GOAL_SET', String(goal)]
+        );
+        res.json({ success: true, attendanceGoal: goal });
+    } catch (err) {
+        console.error('Attendance goal save error:', err);
+        res.status(500).json({ success: false, message: 'Failed to save attendance target.' });
+    }
+});
+
+app.get('/api/admin/active-service', requireAdminAPI, async (req, res) => {
+    try {
+        const eventResult = await pool.query(`
+            SELECT id, event_type, event_date, status
+            FROM events
+            ORDER BY CASE WHEN status = 'Active' THEN 0 ELSE 1 END, id DESC
+            LIMIT 1
+        `);
+        const event = eventResult.rows[0] || null;
+        if (!event) return res.json({ success: true, event: null, check_ins: 0, recent_check_ins: [] });
+
+        const [countResult, recentResult] = await Promise.all([
+            pool.query('SELECT COUNT(*)::int AS total FROM attendance WHERE event_id = $1', [event.id]),
+            pool.query(`
+                SELECT a.id AS attendance_id, m.full_name, a.check_in_time
+                FROM attendance a
+                JOIN members m ON m.id = a.member_id
+                WHERE a.event_id = $1
+                ORDER BY a.check_in_time DESC, a.id DESC
+                LIMIT 8
+            `, [event.id])
+        ]);
+
+        res.json({
+            success: true,
+            event,
+            check_ins: countResult.rows[0].total,
+            recent_check_ins: recentResult.rows
+        });
+    } catch (err) {
+        console.error('Active service dashboard error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load live service activity.' });
+    }
+});
+
+app.get('/api/members', requireAdminAPI, async (req, res) => {
+    try {
+        const allMembers = await pool.query('SELECT id, full_name, email FROM members ORDER BY full_name ASC');
+        res.json({ success: true, members: allMembers.rows });
+    } catch (err) { res.status(500).json({ success: false }); }
+});
+
+app.get('/api/admin/members/:id', requireAdminAPI, async (req, res) => {
+    const memberId = Number(req.params.id);
+    if (!Number.isSafeInteger(memberId) || memberId < 1) {
+        return res.status(400).json({ success: false, message: 'Invalid member ID.' });
+    }
+
+    try {
+        const [memberResult, historyResult, requestsResult] = await Promise.all([
+            pool.query('SELECT id, full_name, email, created_at FROM members WHERE id = $1', [memberId]),
+            pool.query(`
+                SELECT a.id AS attendance_id, e.event_type, e.event_date, a.check_in_time
+                FROM attendance a
+                JOIN events e ON e.id = a.event_id
+                WHERE a.member_id = $1
+                ORDER BY a.check_in_time DESC, a.id DESC
+            `, [memberId]),
+            pool.query(`
+                SELECT details, created_at
+                FROM audit_logs
+                WHERE action_type = 'PROFILE_CORRECTION_REQUESTED'
+                  AND details::jsonb ->> 'memberId' = $1
+                ORDER BY created_at DESC
+                LIMIT 20
+            `, [String(memberId)])
+        ]);
+
+        if (memberResult.rows.length === 0) {
+            return res.status(404).json({ success: false, message: 'Member not found.' });
+        }
+        const profileRequests = requestsResult.rows.map(request => ({
+            ...JSON.parse(request.details),
+            created_at: request.created_at
+        }));
+        res.json({ success: true, member: memberResult.rows[0], attendance: historyResult.rows, profile_requests: profileRequests });
+    } catch (err) {
+        console.error('Admin member profile error:', err);
+        res.status(500).json({ success: false, message: 'Failed to load member profile.' });
+    }
+});
+
+const QR_SECRET = process.env.QR_SECRET || process.env.SESSION_SECRET; 
+
+app.get('/api/qr-generate/:eventId', requireAdminAPI, async (req, res) => {
+    try {
+        const eventId = req.params.eventId;
+        const baseUrl = req.query.baseUrl;
+        if (!baseUrl) return res.status(400).json({ success: false, message: "Missing baseUrl context." });
+
+        const timestamp = Date.now();
+        const data = `${eventId}.${timestamp}`;
+        const signature = crypto.createHmac('sha256', QR_SECRET).update(data).digest('hex');
+        
+        const token = `${data}.${signature}`;
+        const scanUrl = `${baseUrl}/scan.html?token=${token}`;
+        const qrImage = await QRCode.toDataURL(scanUrl, { width: 400, margin: 2, color: { dark: '#1e3a8a', light: '#ffffff' }});
+        
+        res.json({ success: true, qrImage });
+    } catch (err) { res.status(500).json({ success: false, message: "Failed to generate QR Code." }); }
+});
+
+app.post('/api/attendance', requireMemberAPI, [body('token').trim().notEmpty()], checkValidation, async (req, res) => {
+    try {
+        const { token } = req.body; 
+        const parts = token.split('.');
+        if (parts.length !== 3) return res.status(400).json({ success: false, message: "Malformed QR Code." });
+
+        const [eventId, timestamp, signature] = parts;
+        if (!/^[1-9]\d*$/.test(eventId) || !/^\d+$/.test(timestamp) || !/^[a-f\d]{64}$/i.test(signature)) {
+            return res.status(400).json({ success: false, message: 'Malformed QR Code.' });
+        }
+        
+        const expectedSignature = crypto.createHmac('sha256', QR_SECRET).update(`${eventId}.${timestamp}`).digest('hex');
+        const receivedBytes = Buffer.from(signature, 'hex');
+        const expectedBytes = Buffer.from(expectedSignature, 'hex');
+        if (!crypto.timingSafeEqual(receivedBytes, expectedBytes)) {
+            return res.status(400).json({ success: false, message: "Fake or tampered QR Code!" });
+        }
+        if ((Date.now() - Number(timestamp)) / 1000 > 30) {
+            return res.status(400).json({ success: false, message: "QR Code expired!" });
+        }
+
+        const memberId = req.session.memberId;
+        const memberQuery = await pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]);
+        await recordAttendance(Number(eventId), Number(memberId));
+        res.json({ success: true, message: `Welcome, ${memberQuery.rows[0].full_name}! You are checked in.` });
+    } catch (err) {
+        if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
+        if (err.code === 'EVENT_CLOSED') return res.status(403).json({ success: false, message: err.message });
+        res.status(500).json({ success: false, message: "System error during check-in." });
+    }
+});
+
+app.post('/api/admin/attendance/manual', requireAdminAPI, [
+    body('member_id').isInt({ min: 1 }).withMessage('Select a valid member.')
+], checkValidation, async (req, res) => {
+    try {
+        const activeEvent = await pool.query("SELECT id FROM events WHERE status = 'Active' ORDER BY id DESC LIMIT 1");
+        if (activeEvent.rows.length === 0) {
+            return res.status(409).json({ success: false, message: 'There is no open service to check in to.' });
+        }
+
+        const memberId = Number(req.body.member_id);
+        const member = await pool.query('SELECT id, full_name FROM members WHERE id = $1', [memberId]);
+        if (member.rows.length === 0) return res.status(404).json({ success: false, message: 'Member not found.' });
+
+        await recordAttendance(Number(activeEvent.rows[0].id), memberId);
+        logAudit('MANUAL_CHECK_IN', `Admin checked in ${member.rows[0].full_name} for event ${activeEvent.rows[0].id}`);
+        res.json({ success: true, message: `${member.rows[0].full_name} checked in.` });
+    } catch (err) {
+        if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
+        if (err.code === 'EVENT_CLOSED') return res.status(409).json({ success: false, message: err.message });
+        console.error('Manual check-in error:', err);
+        res.status(500).json({ success: false, message: 'Could not record this check-in.' });
+    }
+});
+
+app.get('/api/member-history/:id', requireMemberAPI, async (req, res) => {
+    if (req.params.id != req.session.memberId && !req.session.isAdmin) return res.status(403).json({ success: false, message: "Unauthorized." });
+    try {
+        const historyQuery = await pool.query(`SELECT e.event_type, e.created_at FROM attendance a JOIN events e ON a.event_id = e.id WHERE a.member_id = $1 ORDER BY e.created_at DESC`, [req.params.id]);
+        res.json({ success: true, history: historyQuery.rows });
+    } catch (err) { res.status(500).json({ success: false }); }
+});
+
+app.post('/api/followup', requireAdminAPI, async (req, res) => {
+    try {
+        // Query absentees, pulling their email instead of phone number
+        const absenteeQuery = await pool.query(
+            `SELECT full_name, email FROM members WHERE id NOT IN (SELECT member_id FROM attendance WHERE event_id = $1)`, 
+            [req.body.event_id]
+        );
+        
+        if (absenteeQuery.rows.length === 0) {
+            return res.json({ success: true, message: "100% Attendance!" });
+        }
+
+        let count = 0;
+        // Loop through absentees and send an email to each
+        for (let person of absenteeQuery.rows) {
+            if (person.email) {
+                await transporter.sendMail({
+                    from: `"Admin Team" <${process.env.EMAIL_USER}>`,
+                    to: person.email,
+                    subject: 'We missed you today!',
+                    html: `
+                        <div style="font-family: Arial, sans-serif; color: #333;">
+                            <h2 style="color: #1e3a8a;">Hello ${person.full_name.split(' ')[0]},</h2>
+                            <p>We noticed you weren't at service today and just wanted to check in. We hope everything is going well and look forward to seeing you next time!</p>
+                        </div>
+                    `
+                });
+                count++;
+            }
+        }
+        
+        logAudit('FOLLOW_UP_TRIGGERED', `Sent ${count} absentee emails for event ID: ${req.body.event_id}`);
+        res.json({ success: true, message: `Successfully sent ${count} follow-up emails.` });
+        
+    } catch (err) { 
+        console.error("Follow-up Error:", err);
+        res.status(500).json({ success: false, message: "Failed to send follow-ups." }); 
+    }
+});
+
+// PASSWORD RECOVERY (NODEMAILER & JWT)
+app.post('/api/forgot-password', [body('email').trim().isEmail()], checkValidation, async (req, res) => {
+    try {
+        const { email } = req.body;
+        const member = await pool.query('SELECT id, email FROM members WHERE email = $1', [email]);
+        if (member.rows.length === 0) return res.status(200).json({ success: true, message: "If registered, a reset link was sent." });
+
+        const resetToken = jwt.sign({ id: member.rows[0].id }, process.env.JWT_RESET_SECRET, { expiresIn: '15m' });
+        const resetLink = `http://localhost:${process.env.PORT || 8000}/reset-password.html?token=${resetToken}`;
+        
+        await transporter.sendMail({
+            from: `"Admin Team" <${process.env.EMAIL_USER}>`,
+            to: email,
+            subject: 'Secure Password Reset Request',
+            html: `<div style="font-family: Arial, sans-serif;">
+                    <h2 style="color: #1e3a8a;">Password Reset</h2>
+                    <a href="${resetLink}" style="background-color: #1e3a8a; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Reset Password</a>
+                   </div>`
+        });
+        
+        logAudit('PASSWORD_RESET_REQUEST', `Sent email reset link to: ${email}`);
+        res.json({ success: true, message: "If registered, a reset link was sent." });
+    } catch (err) { 
+        console.error("Email Error:", err);
+        res.status(500).json({ success: false, message: "Failed to send email. Check server logs." }); 
+    }
+}); // <-- This closing bracket and parenthesis is what was missing
+
+app.post('/api/reset-password', [
+    body('token').trim().notEmpty(),
+    body('new_password').matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
+        .withMessage('Password must have uppercase, lowercase, number, and special character.')
+], checkValidation, async (req, res) => {
+    try {
+        const { token, new_password } = req.body;
+        const decoded = jwt.verify(token, process.env.JWT_RESET_SECRET);
+
+        const hashedPassword = await bcrypt.hash(new_password, 10);
+        await pool.query('UPDATE members SET password = $1 WHERE id = $2', [hashedPassword, decoded.id]);
+        
+        logAudit('PASSWORD_RESET', `Password updated successfully for member ID: ${decoded.id}`);
+        res.json({ success: true, message: "Password updated successfully." });
+    } catch (err) { 
+        if (err.name === 'TokenExpiredError') return res.status(401).json({ success: false, message: "Link expired." });
+        res.status(400).json({ success: false, message: "Invalid request." }); 
+    }
+});
+
+// USHER QR SCAN ATTENDANCE ROUTE
+app.post('/api/attendance/scan', requireAdminAPI, async (req, res) => {
+    try {
+        const { qr_data, event_id } = req.body; // Member QR contains the member email or identifier.
+        const activeEvent = event_id
+            ? await pool.query("SELECT id FROM events WHERE id = $1 AND status = 'Active'", [event_id])
+            : await pool.query("SELECT id FROM events WHERE status = 'Active' ORDER BY id DESC LIMIT 1");
+        if (activeEvent.rows.length === 0) {
+            return res.status(409).json({ success: false, message: "No open service is available for this check-in." });
+        }
+        const eventId = activeEvent.rows[0].id;
+
+        const member = await pool.query('SELECT id, full_name FROM members WHERE email = $1', [qr_data]);
+        if (member.rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Member not found in database." });
+        }
+        await recordAttendance(Number(eventId), Number(member.rows[0].id));
+        
+        logAudit('QR_CHECK_IN', `Checked in member: ${member.rows[0].full_name}`);
+        res.json({ success: true, member_name: member.rows[0].full_name, message: "Successfully checked in!" });
+    } catch (err) {
+        if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
+        if (err.code === 'EVENT_CLOSED') return res.status(409).json({ success: false, message: err.message });
+        console.error("Scan Error:", err);
+        res.status(500).json({ success: false, message: "Server error recording attendance." });
+    }
+});
+
+
+// GET ABSENTEES FOR THE MOST RECENT SERVICE
+app.get('/api/attendance/absentees', requireAdminAPI, async (req, res) => {
+    try {
+        const latestEvent = await pool.query('SELECT id, event_type, event_date FROM events ORDER BY event_date DESC, id DESC LIMIT 1');
+        
+        if (latestEvent.rows.length === 0) {
+            return res.json({ success: true, event: null, absentees: [] });
+        }
+        
+        const eventId = latestEvent.rows[0].id;
+        const absenteesQuery = `
+            SELECT id, full_name, email 
+            FROM members 
+            WHERE id NOT IN (
+                SELECT member_id 
+                FROM attendance 
+                WHERE event_id = $1
+            )
+            ORDER BY full_name ASC;
+        `;
+        
+        const absentees = await pool.query(absenteesQuery, [eventId]);
+        const contacts = await pool.query(`
+            SELECT details, created_at
+            FROM audit_logs
+            WHERE action_type = 'FOLLOW_UP_CONTACT_RECORDED'
+              AND details::jsonb ->> 'eventId' = $1
+            ORDER BY created_at DESC
+        `, [String(eventId)]);
+        const latestContactByMember = new Map();
+        contacts.rows.forEach(record => {
+            try {
+                const detail = JSON.parse(record.details);
+                if (!latestContactByMember.has(String(detail.memberId))) {
+                    latestContactByMember.set(String(detail.memberId), {
+                        outcome: detail.outcome,
+                        contact_method: detail.contactMethod,
+                        note: detail.note || '',
+                        created_at: record.created_at
+                    });
+                }
+            } catch (_) { /* Ignore malformed historical details. */ }
+        });
+
+        res.json({ 
+            success: true, 
+            event: { id: eventId, name: latestEvent.rows[0].event_type, date: latestEvent.rows[0].event_date },
+            absentees: absentees.rows.map(person => ({
+                ...person,
+                last_contact: latestContactByMember.get(String(person.id)) || null
+            }))
+        });
+    } catch (err) {
+        console.error("Follow-up Error:", err);
+        res.status(500).json({ success: false, message: "Server error fetching absentees." });
+    }
+});
+
+app.post('/api/followup/contact', requireAdminAPI, [
+    body('event_id').isInt({ min: 1 }),
+    body('member_id').isInt({ min: 1 }),
+    body('outcome').isIn(['contacted', 'no_response', 'follow_up_needed', 'resolved']),
+    body('contact_method').isIn(['email', 'phone', 'in_person']),
+    body('note').optional({ values: 'falsy' }).trim().isLength({ max: 500 })
+], checkValidation, async (req, res) => {
+    try {
+        const eventId = Number(req.body.event_id);
+        const memberId = Number(req.body.member_id);
+        const absentee = await pool.query(`
+            SELECT m.id, m.full_name
+            FROM members m
+            WHERE m.id = $1
+              AND EXISTS (SELECT 1 FROM events WHERE id = $2)
+              AND NOT EXISTS (
+                  SELECT 1 FROM attendance a WHERE a.event_id = $2 AND a.member_id = m.id
+              )
+        `, [memberId, eventId]);
+        if (absentee.rows.length === 0) {
+            return res.status(409).json({ success: false, message: 'Member or event was not found, or this member attended the service.' });
+        }
+
+        const details = {
+            eventId,
+            memberId,
+            memberName: absentee.rows[0].full_name,
+            outcome: req.body.outcome,
+            contactMethod: req.body.contact_method,
+            note: req.body.note || ''
+        };
+        const record = await pool.query(
+            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2) RETURNING created_at',
+            ['FOLLOW_UP_CONTACT_RECORDED', JSON.stringify(details)]
+        );
+        res.json({ success: true, contact: { ...details, created_at: record.rows[0].created_at } });
+    } catch (err) {
+        console.error('Follow-up contact record error:', err);
+        res.status(500).json({ success: false, message: 'Failed to record the follow-up contact.' });
+    }
+});
+
+// Generate the member self-check-in link for the currently active service.
+// Keep this with the API routes, immediately before HTML page routing.
+app.get('/api/events/active/token', requireAdminAPI, async (req, res) => {
+    try {
+        const activeEvent = await pool.query(
+            "SELECT id, event_type, event_date FROM events WHERE status = 'Active' ORDER BY id DESC LIMIT 1"
+        );
+
+        if (activeEvent.rows.length === 0) {
+            return res.status(404).json({ success: false, message: 'No active service is running.' });
+        }
+        if (!process.env.QR_SECRET) {
+            console.error('QR_SECRET is not configured.');
+            return res.status(500).json({ success: false, message: 'Check-in links are not configured.' });
+        }
+
+        const event = activeEvent.rows[0];
+        const eventToken = jwt.sign(
+            { eventId: event.id, purpose: 'member-self-checkin' },
+            process.env.QR_SECRET,
+            { expiresIn: '12h' }
+        );
+        const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        const signInUrl = `${baseUrl}/sign-in.html?token=${encodeURIComponent(eventToken)}`;
+
+        res.json({
+            success: true,
+            event: { id: event.id, event_type: event.event_type, event_date: event.event_date },
+            url: signInUrl
+        });
+    } catch (err) {
+        console.error('Active event token error:', err);
+        res.status(500).json({ success: false, message: 'Failed to generate the check-in link.' });
+    }
+});
+
+// Member self-service check-in. The event token grants access only to the
+// event; the authenticated member session determines who is checked in.
+app.post('/api/attendance/self-checkin', requireMemberAPI, [
+    body('token').trim().notEmpty().withMessage('Check-in token is required.')
+], checkValidation, async (req, res) => {
+    try {
+        if (!process.env.QR_SECRET) {
+            return res.status(500).json({ success: false, message: 'Check-in links are not configured.' });
+        }
+
+        const decoded = jwt.verify(req.body.token, process.env.QR_SECRET);
+        if (decoded.purpose !== 'member-self-checkin' || !Number.isInteger(Number(decoded.eventId))) {
+            return res.status(400).json({ success: false, message: 'Invalid check-in link.' });
+        }
+
+        const eventId = Number(decoded.eventId);
+        const memberId = Number(req.session.memberId);
+        const [receipt, member, event] = await Promise.all([
+            recordAttendance(eventId, memberId),
+            pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]),
+            pool.query('SELECT event_type FROM events WHERE id = $1', [eventId])
+        ]);
+        res.json({
+            success: true,
+            message: `Welcome, ${member.rows[0]?.full_name || 'member'}! You are checked in for ${event.rows[0]?.event_type || 'the service'}.`,
+            receipt: { member_name: member.rows[0]?.full_name, event_type: event.rows[0]?.event_type, check_in_time: receipt.check_in_time }
+        });
+    } catch (err) {
+        if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
+        if (err.code === 'EVENT_CLOSED') return res.status(403).json({ success: false, message: err.message });
+        if (err.name === 'TokenExpiredError') {
+            return res.status(410).json({ success: false, message: 'This check-in link has expired. Please ask an usher for help.' });
+        }
+        if (err.name === 'JsonWebTokenError' || err.name === 'NotBeforeError') {
+            return res.status(400).json({ success: false, message: 'Invalid check-in link.' });
+        }
+        console.error('Member self-check-in error:', err);
+        res.status(500).json({ success: false, message: 'Unable to record your check-in. Please try again.' });
+    }
+});
+
+
+// =========================================================================
+// 8. HTML PAGE ROUTING
+// =========================================================================
+app.get('/admin.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+app.get('/add_member.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'add_member.html')));
+app.get('/members_list.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'members_list.html')));
+app.get('/projector.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'projector.html')));
+app.get('/manual_checkin.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'manual_checkin.html')));
+app.get('/followup.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'followup.html')));
+app.get('/member_dashboard.html', requireMemberPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'member_dashboard.html')));
+
+app.use(express.static('public'));
+
+const PORT = process.env.PORT || 8000;
+app.listen(PORT, () => {
+    console.log(`\x1b[36m[SERVER]\x1b[0m Fortress active on http://localhost:${PORT}`);
+});
