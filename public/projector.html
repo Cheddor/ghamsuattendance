@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Live Member Check-In | GHAMSU Tema</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js"></script>
 </head>
 <body class="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center px-5 py-8 font-sans">
     <main class="w-full max-w-5xl text-center">
@@ -28,7 +28,7 @@
             </div>
             <p id="copyStatus" class="mt-2 text-sm text-emerald-300" aria-live="polite"></p>
         </div>
-        <button type="button" onclick="window.location.href='/admin.html'" class="mt-8 rounded-lg border border-slate-600 px-5 py-3 font-semibold text-slate-200 hover:bg-slate-900">Return to Admin</button>
+        <button type="button" data-href="/admin.html" class="mt-8 rounded-lg border border-slate-600 px-5 py-3 font-semibold text-slate-200 hover:bg-slate-900">Return to Admin</button>
     </main>
 
     <script>
@@ -66,14 +66,14 @@
                 };
 
                 document.getElementById('qrcode').replaceChildren();
-                new QRCode(document.getElementById('qrcode'), {
-                    text: data.url,
-                    width: 440,
-                    height: 440,
-                    colorDark: '#0f172a',
-                    colorLight: '#ffffff',
-                    correctLevel: QRCode.CorrectLevel.H
-                });
+                if (!data.qr_image) throw new Error('The secure check-in code could not be generated.');
+                const qrImage = document.createElement('img');
+                qrImage.src = data.qr_image;
+                qrImage.alt = 'Secure member check-in QR code';
+                qrImage.width = 440;
+                qrImage.height = 440;
+                qrImage.className = 'block max-w-full h-auto';
+                document.getElementById('qrcode').appendChild(qrImage);
                 loading.classList.add('hidden');
                 status.textContent = 'Members can scan the code or use the copied link to check in.';
             } catch (error) {

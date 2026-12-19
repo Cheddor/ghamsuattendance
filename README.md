@@ -4,7 +4,7 @@ GSPro Attendance is a Node.js/Express attendance system with separate admin and 
 
 ## Current project boundary
 
-The application layer and initial PostgreSQL migration are implemented. Production provisioning, backups, and integration testing remain environment-specific operational work.
+The application layer, security migrations, and opt-in PostgreSQL integration suite are implemented. Production provisioning and backups remain environment-specific operational work.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ The server listens on `http://localhost:8000` by default. Do not use placeholder
 1. Install PostgreSQL and create a dedicated database, for example `attendance`.
 2. In DBeaver, create a PostgreSQL connection using the host, port, database, username, and password from `.env`.
 3. Verify the connection in DBeaver, then run `npm run db:migrate` from the project folder. This creates the tables and indexes; migrations are tracked in `schema_migrations` and are safe to run again.
-4. For local testing only, set `SEED_MEMBER_EMAIL` and `SEED_MEMBER_PASSWORD` in `.env`, then run `npm run db:seed`.
+4. For local testing only, set `SEED_MEMBER_EMAIL` and `SEED_MEMBER_PASSWORD` in `.env`, then run `npm run db:seed`. This also creates the database-backed administrator from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 5. Start the server and open `http://localhost:8000/health`. HTTP 200 means the database is connected; HTTP 503 means the application cannot reach PostgreSQL.
 
 Do not run the seed command against production until you have deliberately chosen the account details. It upserts one member and replaces that member's password on each run.
@@ -41,12 +41,17 @@ Do not run the seed command against production until you have deliberately chose
 - `npm run check` validates JavaScript syntax in application modules.
 - `npm test` runs HTTP smoke tests using Node's built-in test runner.
 - `npm run verify` runs both checks.
+- `npm run test:integration` runs the PostgreSQL-backed end-to-end workflow against the disposable database named by `TEST_DB_NAME`.
 
-The smoke tests cover application boot, public serving, and unauthenticated page protection. Database integration tests will be added after the schema and test database are established.
+The smoke tests cover application boot, public serving, and unauthenticated page protection. The integration suite covers authentication, registration, events, QR self-check-in, duplicate prevention, manual check-in, exports, follow-up contacts, password-reset validation, and event closure. It is opt-in so a normal local test run never mutates a database.
+
+To run it safely, create a disposable PostgreSQL database named in `TEST_DB_NAME`, then run `npm run test:integration`. The suite applies migrations and seed data to that database; never point it at production.
 
 ## Deployment
 
-The included [Dockerfile](./Dockerfile) builds a production image using `npm ci --omit=dev` and runs as the non-root `node` user.
+The supported hosted deployment is the Render blueprint in [render.yaml](./render.yaml). It uses HTTPS, a managed reverse proxy, deploy-on-push, and `/health` integration. The self-hosted Docker/Caddy option is documented in [deploy/README.md](./deploy/README.md). Both paths expect an externally managed PostgreSQL instance; database provisioning, schema, backups, and restore drills are the remaining database workstream.
+
+The included [Dockerfile](./Dockerfile) builds a production image using `npm ci --omit=dev`, includes a container health check, and runs as the non-root `node` user.
 
 ```powershell
 docker build -t gspro-attendance .
@@ -67,8 +72,16 @@ git branch -M main
 
 Create the remote repository separately and add it with `git remote add origin <url>` before pushing.
 
+## Quality and CI
+
+- `npm run verify` runs syntax/static checks, accessibility smoke checks, and the HTTP test suite.
+- `npm run lint` uses the local ESLint installation when present and otherwise runs the safe built-in static checks.
+- `npm run format:check` uses local Prettier when present; GitHub Actions runs the pinned ESLint and Prettier checks explicitly.
+- `npm run verify:ci` adds the local dependency audit gate.
+- [.github/workflows/ci.yml](./.github/workflows/ci.yml) runs verification, linting, formatting, audit, and a production Docker build on every push and pull request.
+
 ## Important implementation notes
 
 - `server.js` is currently the canonical HTTP application and owns the live auth/password-reset routes.
-- `routes/auth.js` is retained as a consistent reusable router for future modularization, but is not mounted by the current server.
+- Authentication has one live implementation in `server.js`; the former unused duplicate auth router was removed so it cannot drift from the active database-backed flow.
 - Do not add a second authentication implementation or database model without consolidating the existing routes first.

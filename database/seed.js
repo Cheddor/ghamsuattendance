@@ -8,10 +8,23 @@ function required(name) {
 }
 
 async function seed() {
+  const adminEmail = required('ADMIN_EMAIL').trim().toLowerCase();
+  const adminPassword = required('ADMIN_PASSWORD');
   const fullName = process.env.SEED_MEMBER_NAME || 'Demo Member';
   const email = required('SEED_MEMBER_EMAIL').trim().toLowerCase();
   const password = required('SEED_MEMBER_PASSWORD');
   const hashedPassword = await bcrypt.hash(password, 12);
+  const hashedAdminPassword = await bcrypt.hash(adminPassword, 12);
+
+  await pool.query(`
+    INSERT INTO admins (email, password, is_active)
+    VALUES ($1, $2, TRUE)
+    ON CONFLICT (email) DO UPDATE
+      SET password = EXCLUDED.password,
+          is_active = TRUE,
+          updated_at = CURRENT_TIMESTAMP
+  `, [adminEmail, hashedAdminPassword]);
+  console.log(`[SEED] Admin available: ${adminEmail}`);
 
   await pool.query(`
     INSERT INTO members (full_name, email, password)

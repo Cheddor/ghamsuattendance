@@ -5,11 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#1e3a8a">
     <title>Usher Scanner Portal</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
-    <script>
-        tailwind.config = { theme: { extend: { colors: { brand: { blue: '#1e3a8a', purple: '#7e22ce', red: '#dc2626' } } } };
-    </script>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js"></script>
 </head>
 <body class="min-h-screen bg-gray-50 font-sans">
     <nav class="bg-brand-blue text-white shadow-md">
@@ -26,7 +23,15 @@
                 <p id="serviceStatus" class="mt-3 text-sm font-semibold text-gray-600">Checking service status…</p>
                 <p id="networkStatus" class="mt-1 text-sm text-gray-500" role="status"></p>
             </div>
-            <div id="reader" class="mx-auto mt-4 w-full max-w-md overflow-hidden rounded-lg border"></div>
+            <div id="reader" class="mx-auto mt-4 w-full max-w-md overflow-hidden rounded-lg border bg-gray-100">
+                <video id="cameraPreview" class="block w-full" autoplay muted playsinline></video>
+            </div>
+            <form id="manualScanForm" class="mx-auto mt-4 flex w-full max-w-md gap-2" autocomplete="off">
+                <label class="sr-only" for="manualQrData">Member QR value</label>
+                <input id="manualQrData" class="min-w-0 flex-1" placeholder="Enter member email or QR value" required>
+                <button class="rounded-lg bg-brand-blue px-4 py-2 font-semibold text-white" type="submit">Check in</button>
+            </form>
+            <p id="cameraMessage" class="mt-2 text-center text-xs text-gray-500"></p>
             <div id="feedbackBox" class="mt-4 hidden rounded-lg p-4 text-center" role="status" aria-live="polite">
                 <p id="feedbackTitle" class="text-lg font-bold"></p>
                 <p id="feedbackDetail" class="mt-1 text-sm"></p>
@@ -163,7 +168,7 @@
         async function onScanSuccess(decodedText) {
             if (scanInProgress) return;
             scanInProgress = true;
-            try { await scanner.clear(); } catch (_) {}
+            stopScanner();
 
             if (!activeEventId) {
                 showFeedback('error', 'No Open Service', 'Connect to the network and open a service before scanning.');
@@ -191,14 +196,39 @@
             }, 1800);
         }
 
-        function startScanner() {
-            scanner = new Html5QrcodeScanner('reader', {
-                fps: 8,
-                qrbox: viewfinderWidth => ({ width: Math.min(viewfinderWidth, 280), height: Math.min(viewfinderWidth, 280) }),
-                rememberLastUsedCamera: true,
-                showTorchButtonIfSupported: true
-            });
-            scanner.render(onScanSuccess, () => {});
+        let cameraStream;
+        let scanTimer;
+
+        function stopScanner() {
+            if (scanTimer) window.clearInterval(scanTimer);
+            scanTimer = null;
+            if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
+            cameraStream = null;
+        }
+
+        async function startScanner() {
+            const message = document.getElementById('cameraMessage');
+            if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+                message.textContent = 'Camera QR scanning is unavailable in this browser. Use the manual check-in field below.';
+                return;
+            }
+            try {
+                const detector = new BarcodeDetector({ formats: ['qr_code'] });
+                cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+                const video = document.getElementById('cameraPreview');
+                video.srcObject = cameraStream;
+                await video.play();
+                message.textContent = 'Point the camera at the member QR code.';
+                scanTimer = window.setInterval(async () => {
+                    if (scanInProgress || video.readyState < 2) return;
+                    try {
+                        const codes = await detector.detect(video);
+                        if (codes[0]?.rawValue) await onScanSuccess(codes[0].rawValue);
+                    } catch (_) { /* Camera frames can be undecodable while moving. */ }
+                }, 400);
+            } catch (_) {
+                message.textContent = 'Camera permission was unavailable. Use the manual check-in field below.';
+            }
         }
 
         function updateNetworkStatus() {
@@ -214,6 +244,14 @@
         });
         window.addEventListener('offline', updateNetworkStatus);
         document.getElementById('queueCount').textContent = getQueue().length;
+        document.getElementById('manualScanForm').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const input = document.getElementById('manualQrData');
+            const value = input.value.trim();
+            if (!value) return;
+            await onScanSuccess(value);
+            input.value = '';
+        });
         updateNetworkStatus();
         refreshServiceStatus().then(syncQueue);
         startScanner();

@@ -1,6 +1,6 @@
 # Database workstream
 
-The initial database implementation now matches the domain model used by `server.js`: members, events, attendance, audit logs, and the persistent session table. Run migrations from the project root with `npm run db:migrate`.
+The database implementation now matches the domain model used by `server.js`: members, events, attendance, audit logs, persistent sessions, database-backed administrators, and one-time password-reset tokens. Run migrations from the project root with `npm run db:migrate`.
 
 The next database deliverable should include:
 

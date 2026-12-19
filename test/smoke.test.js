@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const port = 18000 + Math.floor(Math.random() * 1000);
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -65,4 +67,16 @@ test('reports database health without exposing credentials', async () => {
   assert.equal(typeof body.ok, 'boolean');
   assert.ok(['connected', 'unavailable'].includes(body.database));
   assert.equal(Object.prototype.hasOwnProperty.call(body, 'password'), false);
+});
+
+test('frontend pages use local assets only', () => {
+  const publicDir = path.join(process.cwd(), 'public');
+  const pages = fs.readdirSync(publicDir).filter(file => file.endsWith('.html'));
+  for (const page of pages) {
+    const html = fs.readFileSync(path.join(publicDir, page), 'utf8');
+    assert.doesNotMatch(html, /https:\/\/(cdn\.tailwindcss\.com|cdnjs\.cloudflare\.com|unpkg\.com)/i, page);
+    if (page === 'index.html') assert.match(html, /\/landing\.css/);
+    else assert.match(html, /\/app\.css/);
+    assert.doesNotMatch(html, /<[^>]+\s+onclick\s*=/i, page);
+  }
 });

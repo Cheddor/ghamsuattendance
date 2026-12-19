@@ -3,41 +3,61 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Ghamsu Attendance System member portal">
     <title>Welcome | Ghamsu Attendance</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/landing.css">
 </head>
-<body class="bg-gray-50 font-sans flex flex-col min-h-screen">
-
-    <header class="bg-blue-900 text-white shadow-lg py-8 text-center">
-        <div class="container mx-auto px-4">
-            <!-- SECRET ADMIN LINK: Looks like plain text, no hover effects, no pointer cursor -->
-            <a href="admin_login.html" class="text-3xl md:text-4xl font-extrabold tracking-tight cursor-default text-white hover:text-white">
-                Ghamsu Attendance System
+<body>
+    <header class="site-header">
+        <div class="page-shell header-inner">
+            <a class="brand" href="/admin_login.html" aria-label="Open administrator login">
+                <span class="brand-mark" aria-hidden="true">G</span>
+                <span>Ghamsu Attendance</span>
             </a>
-            <p class="mt-3 text-blue-200 text-lg">Connect, Engage, and Grow Together</p>
+            <span class="header-label">Attendance made simple</span>
         </div>
     </header>
 
-    <main class="flex-grow flex items-center justify-center p-4 py-12">
-        <div class="max-w-md w-full">
-            <div class="bg-white rounded-2xl shadow-xl overflow-hidden hover:shadow-2xl transition duration-300">
-                <div class="bg-indigo-600 h-2"></div>
-                <div class="p-8 text-center">
-                    <div class="w-16 h-16 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center mx-auto mb-6">
-                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
-                    </div>
-                    <h2 class="text-2xl font-bold text-gray-800 mb-3">Member Portal</h2>
-                    <p class="text-gray-600 mb-8">Access your personal dashboard to view your attendance history and profile.</p>
-                    <a href="member_login.html" class="inline-block w-full bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition">
-                        Log In as Member
-                    </a>
+    <main class="page-shell main-content">
+        <section class="welcome-panel" aria-labelledby="welcome-title">
+            <div class="eyebrow">WELCOME TO GHAMSU</div>
+            <h1 id="welcome-title">Connect, engage,<br><span>and grow together.</span></h1>
+            <p class="intro">Access your attendance record, check in to today’s service, and stay connected with your community.</p>
+
+            <div class="portal-card">
+                <div class="portal-icon" aria-hidden="true">
+                    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="8" r="3.5"></circle>
+                        <path d="M5 20c.8-3.5 3.1-5.5 7-5.5s6.2 2 7 5.5"></path>
+                    </svg>
                 </div>
+                <div class="portal-copy">
+                    <h2>Member Portal</h2>
+                    <p>View your attendance history and manage your profile.</p>
+                </div>
+                <a class="portal-button" href="/member_login.html">Log in as member <span aria-hidden="true">→</span></a>
             </div>
-        </div>
+
+            <p class="help-text">New here? <a href="/register.html">Create a member account</a></p>
+        </section>
+
+        <aside class="welcome-art" aria-label="Community illustration">
+            <div class="art-orbit orbit-one"></div>
+            <div class="art-orbit orbit-two"></div>
+            <div class="art-sun"></div>
+            <div class="art-card card-one"></div>
+            <div class="art-card card-two"></div>
+            <div class="art-dot dot-one"></div>
+            <div class="art-dot dot-two"></div>
+            <div class="art-dot dot-three"></div>
+        </aside>
     </main>
 
-    <footer class="bg-gray-800 text-gray-400 py-6 text-center text-sm">
-        <p>&copy; 2026 Ghamsu Attendance System. All rights reserved.</p>
+    <footer class="site-footer">
+        <div class="page-shell footer-inner">
+            <span>© 2026 Ghamsu Attendance System</span>
+            <span>Secure attendance management</span>
+        </div>
     </footer>
 </body>
 </html>

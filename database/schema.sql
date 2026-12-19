@@ -1,0 +1,2 @@
+-- The canonical schema is versioned in database/migrations/.
+-- Apply it with: npm run db:migrate

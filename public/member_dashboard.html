@@ -4,12 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>My Dashboard</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js"></script>
 </head>
 <body class="bg-gray-100">
     <nav class="bg-indigo-700 text-white p-4 flex justify-between items-center shadow">
         <h1 class="font-bold text-xl tracking-wide">My Profile</h1>
-        <button onclick="logout()" class="bg-indigo-500 hover:bg-indigo-600 px-4 py-2 rounded font-semibold transition">Log Out</button>
+            <button data-action="logout" class="bg-indigo-500 hover:bg-indigo-600 px-4 py-2 rounded font-semibold transition">Log Out</button>
     </nav>
     
     <main class="container mx-auto p-4 max-w-3xl mt-8">

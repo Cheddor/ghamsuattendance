@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const fs = require('fs');
 const session = require('express-session');
 const pgSession = require('connect-pg-simple')(session);
 const helmet = require('helmet');
@@ -11,13 +12,29 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 const { body, validationResult } = require('express-validator');
 const jwt = require('jsonwebtoken');
-const nodemailer = require('nodemailer');
 const pool = require('./config/db');
+const csrfProtection = require('./middleware/csrf');
+const { requireAdminAPI, requireMemberAPI, requireAdminPage, requireMemberPage } = require('./middleware/auth');
+const transporter = require('./services/email');
+const requestLogging = require('./middleware/request-logging');
+const logger = require('./services/logger');
+const { reportError } = require('./services/error-monitoring');
+
+function inlineScriptHashes() {
+    const publicDir = path.join(__dirname, 'public');
+    return fs.readdirSync(publicDir)
+        .filter(file => file.endsWith('.html'))
+        .flatMap(file => {
+            const html = fs.readFileSync(path.join(publicDir, file), 'utf8');
+            return [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)]
+                .map(match => `'sha256-${crypto.createHash('sha256').update(match[1]).digest('base64')}'`);
+        });
+}
 
 // =========================================================================
 // 1. FAIL-FAST ENVIRONMENT VALIDATION
 // =========================================================================
-const requiredEnv = ['DB_USER', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT', 'SESSION_SECRET', 'ADMIN_PASSWORD', 'EMAIL_USER', 'EMAIL_PASS', 'JWT_RESET_SECRET'];
+const requiredEnv = ['DB_USER', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT', 'SESSION_SECRET', 'ADMIN_PASSWORD', 'ADMIN_EMAIL', 'EMAIL_USER', 'EMAIL_PASS', 'QR_SECRET'];
 const missingEnv = requiredEnv.filter(key => !process.env[key]);
 
 if (missingEnv.length > 0) {
@@ -25,7 +42,21 @@ if (missingEnv.length > 0) {
     process.exit(1); 
 }
 
+if (process.env.NODE_ENV === 'production') {
+    const weakSecrets = ['SESSION_SECRET', 'QR_SECRET'].filter(key => {
+        const value = process.env[key] || '';
+        return value.length < 32 || /change-me|replace-with|password/i.test(value);
+    });
+    if (weakSecrets.length) {
+        console.error(`[FATAL ERROR] Production secrets are too weak: ${weakSecrets.join(', ')}`);
+        process.exit(1);
+    }
+}
+
 const app = express();
+app.disable('x-powered-by');
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
+app.use(requestLogging);
 
 // =========================================================================
 // 2. DATABASE CONNECTION & AUDIT LOGGING
@@ -46,9 +77,9 @@ app.use(helmet({
     contentSecurityPolicy: {
         directives: {
             defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.tailwindcss.com", "https://cdnjs.cloudflare.com", "https://unpkg.com"],
-            scriptSrcAttr: ["'unsafe-inline'"],
-            styleSrc: ["'self'", "'unsafe-inline'"],
+        scriptSrc: ["'self'", ...inlineScriptHashes()],
+            scriptSrcAttr: ["'none'"],
+            styleSrc: ["'self'"],
             imgSrc: ["'self'", "data:"], 
             connectSrc: ["'self'"]
         },
@@ -56,7 +87,8 @@ app.use(helmet({
 }));
 
 app.use(express.json({ limit: '10kb' })); 
-app.use(cors({ origin: 'http://localhost:8000', credentials: true }));
+const corsOrigin = process.env.CORS_ORIGIN || process.env.FRONTEND_URL || false;
+app.use(cors({ origin: corsOrigin, credentials: true }));
 
 const globalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 500 });
 app.use('/api/', globalLimiter);
@@ -71,28 +103,27 @@ app.use(session({
     resave: false, saveUninitialized: false, name: 'ghamsu_sid', 
     cookie: { maxAge: 1000 * 60 * 60 * 8, secure: process.env.NODE_ENV === 'production', httpOnly: true, sameSite: 'lax' }
 }));
+app.use(csrfProtection);
 
 // =========================================================================
 // 5. AUTHORIZATION & VALIDATION GUARDS
 // =========================================================================
-const requireAdminAPI = (req, res, next) => {
-    if (req.session && req.session.isAdmin) return next();
-    res.status(403).json({ success: false, message: "Admin access required." });
-};
-
-const requireMemberAPI = (req, res, next) => {
-    if (req.session && req.session.memberId) return next();
-    res.status(403).json({ success: false, message: "Member authentication required." });
-};
-
-const requireAdminPage = (req, res, next) => req.session.isAdmin ? next() : res.redirect('/admin_login.html');
-const requireMemberPage = (req, res, next) => req.session.memberId ? next() : res.redirect('/member_login.html');
-
 const checkValidation = (req, res, next) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ success: false, message: errors.array()[0].msg });
     next();
 };
+
+function regenerateSession(req, values) {
+    const csrfToken = req.session.csrfToken;
+    return new Promise((resolve, reject) => {
+        req.session.regenerate(error => {
+            if (error) return reject(error);
+            Object.assign(req.session, values, { csrfToken });
+            req.session.save(saveError => saveError ? reject(saveError) : resolve());
+        });
+    });
+}
 
 async function recordAttendance(eventId, memberId) {
     let client;
@@ -133,42 +164,35 @@ async function recordAttendance(eventId, memberId) {
 }
 
 // =========================================================================
-// 6. EMAIL TRANSPORTER (REPLACING SMS)
-// =========================================================================
-const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS
-    },
-    // ADD THIS TLS BLOCK TO BYPASS LOCAL CERTIFICATE INTERCEPTION:
-    tls: {
-        rejectUnauthorized: false
-    }
-});
-
-// =========================================================================
-// 7. CORE API ROUTES
+// 6. CORE API ROUTES
 // =========================================================================
 
 app.get('/health', async (req, res) => {
     try {
         const databaseTime = await pool.checkDatabaseConnection();
-        res.json({ ok: true, database: 'connected', database_time: databaseTime });
+        res.json({ ok: true, status: 'ready', service: 'ghamsu-attendance', database: 'connected', database_time: databaseTime });
     } catch (error) {
         console.error('[HEALTH] Database check failed:', error.message);
         res.status(503).json({ ok: false, database: 'unavailable' });
     }
 });
 
-app.post('/api/admin-login', authLimiter, (req, res) => {
-    if (req.body.password === process.env.ADMIN_PASSWORD) {
-        req.session.isAdmin = true;
+app.post('/api/admin-login', authLimiter, async (req, res) => {
+    const email = String(req.body.email || process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    try {
+        const result = await pool.query('SELECT id, password FROM admins WHERE LOWER(email) = $1 AND is_active = TRUE', [email]);
+        const valid = result.rows.length > 0 && await bcrypt.compare(password, result.rows[0].password);
+        if (!valid) {
+            logAudit('ADMIN_LOGIN_FAILED', `Failed attempt for ${email || 'unknown email'} from IP: ${req.ip}`);
+            return res.status(401).json({ success: false, message: 'Invalid credentials.' });
+        }
+        await regenerateSession(req, { isAdmin: true, adminId: result.rows[0].id });
         logAudit('ADMIN_LOGIN', `Admin authenticated from IP: ${req.ip}`);
         res.json({ success: true });
-    } else {
-        logAudit('ADMIN_LOGIN_FAILED', `Failed attempt from IP: ${req.ip}`);
-        res.status(401).json({ success: false, message: "Invalid credentials." });
+    } catch (error) {
+        console.error('Admin login error:', error);
+        res.status(500).json({ success: false, message: 'Unable to sign in.' });
     }
 });
 
@@ -184,7 +208,7 @@ app.post('/api/member-login', authLimiter, [
         const isMatch = await bcrypt.compare(password, memberQuery.rows[0].password);
         if (!isMatch) return res.status(401).json({ success: false, message: "Incorrect password." });
         
-        req.session.memberId = memberQuery.rows[0].id;
+        await regenerateSession(req, { memberId: memberQuery.rows[0].id });
         res.json({ success: true });
     } catch (err) { res.status(500).json({ success: false }); }
 });
@@ -778,7 +802,13 @@ app.post('/api/forgot-password', [body('email').trim().isEmail()], checkValidati
         const member = await pool.query('SELECT id, email FROM members WHERE email = $1', [email]);
         if (member.rows.length === 0) return res.status(200).json({ success: true, message: "If registered, a reset link was sent." });
 
-        const resetToken = jwt.sign({ id: member.rows[0].id }, process.env.JWT_RESET_SECRET, { expiresIn: '15m' });
+        const resetToken = crypto.randomBytes(32).toString('hex');
+        const tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+        await pool.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND used_at IS NULL', [member.rows[0].id]);
+        await pool.query(
+            'INSERT INTO password_reset_tokens (member_id, token_hash, expires_at) VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL \'15 minutes\')',
+            [member.rows[0].id, tokenHash]
+        );
         const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
         const resetLink = `${baseUrl}/reset-password.html?token=${resetToken}`;
         
@@ -805,18 +835,33 @@ app.post('/api/reset-password', [
     body('new_password').matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
         .withMessage('Password must have uppercase, lowercase, number, and special character.')
 ], checkValidation, async (req, res) => {
+    let client;
     try {
         const { token, new_password } = req.body;
-        const decoded = jwt.verify(token, process.env.JWT_RESET_SECRET);
-
-        const hashedPassword = await bcrypt.hash(new_password, 10);
-        await pool.query('UPDATE members SET password = $1 WHERE id = $2', [hashedPassword, decoded.id]);
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const tokenResult = await client.query(
+            `SELECT id, member_id FROM password_reset_tokens
+             WHERE token_hash = $1 AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+             FOR UPDATE`,
+            [tokenHash]
+        );
+        if (!tokenResult.rows.length) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, message: 'Invalid or expired reset link.' });
+        }
+        const hashedPassword = await bcrypt.hash(new_password, 12);
+        await client.query('UPDATE members SET password = $1 WHERE id = $2', [hashedPassword, tokenResult.rows[0].member_id]);
+        await client.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = $1', [tokenResult.rows[0].id]);
+        await client.query('COMMIT');
         
-        logAudit('PASSWORD_RESET', `Password updated successfully for member ID: ${decoded.id}`);
+        logAudit('PASSWORD_RESET', `Password updated successfully for member ID: ${tokenResult.rows[0].member_id}`);
         res.json({ success: true, message: "Password updated successfully." });
     } catch (err) { 
-        if (err.name === 'TokenExpiredError') return res.status(401).json({ success: false, message: "Link expired." });
         res.status(400).json({ success: false, message: "Invalid request." }); 
+    } finally {
+        if (client) client.release();
     }
 });
 
@@ -973,11 +1018,17 @@ app.get('/api/events/active/token', requireAdminAPI, async (req, res) => {
         );
         const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
         const signInUrl = `${baseUrl}/sign-in.html?token=${encodeURIComponent(eventToken)}`;
+        const qrImage = await QRCode.toDataURL(signInUrl, {
+            width: 440,
+            margin: 2,
+            color: { dark: '#0f172a', light: '#ffffff' }
+        });
 
         res.json({
             success: true,
             event: { id: event.id, event_type: event.event_type, event_date: event.event_date },
-            url: signInUrl
+            url: signInUrl,
+            qr_image: qrImage
         });
     } catch (err) {
         console.error('Active event token error:', err);
@@ -1040,7 +1091,49 @@ app.get('/member_dashboard.html', requireMemberPage, (req, res) => res.sendFile(
 
 app.use(express.static('public'));
 
+app.use((req, res) => {
+    if (req.path.startsWith('/api/')) return res.status(404).json({ success: false, message: 'API route not found.' });
+    res.status(404).send('Page not found.');
+});
+
+app.use((error, req, res, next) => {
+    logger.error('http_request_error', {
+        request_id: req.requestId,
+        method: req.method,
+        path: req.originalUrl,
+        message: error.message,
+        stack: error.stack
+    });
+    reportError(error, { request_id: req.requestId, path: req.originalUrl }).catch(() => {});
+    if (res.headersSent) return next(error);
+    res.status(500).json({ success: false, message: 'An unexpected server error occurred.' });
+});
+
 const PORT = process.env.PORT || 8000;
-app.listen(PORT, () => {
-    console.log(`\x1b[36m[SERVER]\x1b[0m Fortress active on http://localhost:${PORT}`);
+const server = app.listen(PORT, () => {
+    logger.info('server_started', {
+        port: PORT,
+        url: `http://localhost:${PORT}`,
+        environment: process.env.NODE_ENV || 'development'
+    });
+});
+
+async function shutdown(signal) {
+    logger.info('server_shutdown_started', { signal });
+    server.close(async () => {
+        await pool.end();
+        process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.on('unhandledRejection', error => {
+    logger.error('unhandled_rejection', { message: error?.message, stack: error?.stack });
+    reportError(error, { type: 'unhandledRejection' }).catch(() => {});
+});
+process.on('uncaughtException', error => {
+    logger.error('uncaught_exception', { message: error.message, stack: error.stack });
+    reportError(error, { type: 'uncaughtException' }).finally(() => shutdown('uncaughtException'));
 });

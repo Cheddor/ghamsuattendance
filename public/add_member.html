@@ -4,22 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Admin - Register Member</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        brand: {
-                            blue: '#1e3a8a',
-                            purple: '#7e22ce',
-                            red: '#dc2626'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js"></script>
 </head>
 <body class="bg-gray-50 font-sans min-h-screen">
 
@@ -27,7 +13,7 @@
     <nav class="bg-brand-blue text-white shadow-md">
         <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
             <h1 class="text-xl font-bold tracking-wider">Admin Portal</h1>
-            <button onclick="logout()" class="text-sm hover:text-gray-300 transition-colors font-semibold">Logout</button>
+            <button data-action="logout" class="text-sm hover:text-gray-300 transition-colors font-semibold">Logout</button>
         </div>
     </nav>
 
@@ -64,7 +50,7 @@
                     <div class="relative mt-1">
                         <input type="password" id="password" required placeholder="••••••••"
                             class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple pr-10">
-                        <button type="button" onclick="togglePassword('password')" class="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-brand-purple focus:outline-none">
+                    <button type="button" data-toggle-password="password" class="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-brand-purple focus:outline-none">
                             <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
@@ -79,7 +65,7 @@
                     <div class="relative mt-1">
                         <input type="password" id="confirmPassword" required placeholder="••••••••"
                             class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-purple focus:border-brand-purple pr-10">
-                        <button type="button" onclick="togglePassword('confirmPassword')" class="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-brand-purple focus:outline-none">
+                    <button type="button" data-toggle-password="confirmPassword" class="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-brand-purple focus:outline-none">
                             <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />

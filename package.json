@@ -7,8 +7,14 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "check": "node --check server.js && node --check config/db.js && node --check middleware/validatepassword.js && node --check routes/auth.js && node --check database/migrate.js && node --check database/seed.js",
-    "verify": "npm run check && npm test",
+    "test:integration": "node scripts/run-integration.js",
+    "check": "node scripts/quality.js",
+    "lint": "node scripts/lint.js",
+    "format": "node scripts/format.js",
+    "format:check": "node scripts/format-check.js",
+    "a11y": "node scripts/a11y-check.js",
+    "verify": "npm run check && npm run a11y && npm test",
+    "verify:ci": "npm run verify && npm run lint && npm run format:check && npm audit --audit-level=high",
     "db:migrate": "node database/migrate.js",
     "db:seed": "node database/seed.js"
   },
