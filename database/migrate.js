@@ -13,6 +13,8 @@ async function migrate() {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Prevent two application instances from applying the same migration at once.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('ghamsu-attendance:migrations'))");
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version VARCHAR(255) PRIMARY KEY,

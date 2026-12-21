@@ -1,15 +1,17 @@
 # Production deployment
 
-The supported hosted target is Render using the root [render.yaml](../render.yaml). Render provides the public reverse proxy, managed TLS certificates, deploy-on-push, and health-check restarts. The PostgreSQL server remains an external dependency and is intentionally not provisioned by this file.
+The supported hosted target is Render using the root [render.yaml](../render.yaml). Render provides the public reverse proxy, managed TLS certificates, deploy-on-push, health-check restarts, and the managed PostgreSQL database declared in the Blueprint.
 
 ## Render
 
 1. Push this repository to GitHub.
 2. In Render, choose **New > Blueprint** and select the repository.
 3. Set every `sync: false` value in the Render dashboard. Use long random values for `SESSION_SECRET` and `QR_SECRET`; never commit them.
-4. Point `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_PORT` at the PostgreSQL instance prepared in the database phase.
+4. Render provisions `ghamsu-attendance-db` and injects its private connection string as `DATABASE_URL`; do not point the service at your local `127.0.0.1` database.
 5. Set `FRONTEND_URL` and `CORS_ORIGIN` to the exact HTTPS application URL, for example `https://attendance.example.org`.
 6. Deploy. Render checks `/health`; a non-2xx response prevents the service from being treated as ready.
+
+The production image applies pending migrations under a PostgreSQL advisory lock before starting the HTTP server. The database role therefore needs permission to create and alter the application's schema, while it does not need permission to create databases.
 
 ## Self-hosted Docker
 

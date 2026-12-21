@@ -19,6 +19,14 @@ Example Linux schedule:
 0 2 * * * cd /opt/ghamsu && /bin/sh deploy/backup-database.sh >> /var/log/ghamsu-backup.log 2>&1
 ```
 
+Restore drill (only against a disposable target database):
+
+```text
+RESTORE_CONFIRM=YES BACKUP_FILE=/secure/backups/attendance-2026-12-20.dump npm run db:restore
+```
+
+The restore command requires an explicit confirmation flag and uses `pg_restore --clean --if-exists --no-owner --exit-on-error`. Verify `/health`, the migration ledger, and representative application queries after the restore. Never point it at production without an approved recovery procedure.
+
 ## Monitoring
 
 Use `/health` for readiness and `/metrics` with `Authorization: Bearer $METRICS_TOKEN` for request counters. Alert on non-200 health responses, elevated 5xx counts, backup failures, and low disk space.

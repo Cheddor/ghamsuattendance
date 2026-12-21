@@ -1,3 +1,10 @@
+databases:
+  - name: ghamsu-attendance-db
+    databaseName: attendance
+    user: attendance_app
+    plan: basic-256mb
+    postgresMajorVersion: '16'
+
 services:
   - type: web
     name: ghamsu-attendance
@@ -9,28 +16,24 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 8000
       - key: APP_DOMAIN
         sync: false
       - key: FRONTEND_URL
         sync: false
       - key: CORS_ORIGIN
         sync: false
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
-      - key: DB_HOST
-        sync: false
-      - key: DB_PORT
-        value: 5432
-      - key: DB_NAME
-        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ghamsu-attendance-db
+          property: connectionString
+      - key: DB_SSL
+        value: "true"
+      - key: DB_SSL_REJECT_UNAUTHORIZED
+        value: "true"
       - key: SESSION_SECRET
-        sync: false
+        generateValue: true
       - key: QR_SECRET
-        sync: false
+        generateValue: true
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD
@@ -42,4 +45,4 @@ services:
       - key: ERROR_MONITORING_WEBHOOK_URL
         sync: false
       - key: METRICS_TOKEN
-        sync: false
+        generateValue: true

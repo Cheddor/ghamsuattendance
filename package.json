@@ -17,7 +17,8 @@
     "verify": "npm run check && npm run a11y && npm test",
     "verify:ci": "npm run verify && npm run lint && npm run format:check && npm audit --audit-level=high",
     "db:migrate": "node database/migrate.js",
-    "db:seed": "node database/seed.js"
+    "db:seed": "node database/seed.js",
+    "db:restore": "node scripts/restore-database.js"
   },
   "keywords": [],
   "author": "",

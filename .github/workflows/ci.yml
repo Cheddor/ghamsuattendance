@@ -12,6 +12,20 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: attendance_app
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: attendance_test
+        options: >-
+          --health-cmd "pg_isready -U attendance_app -d attendance_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -32,6 +46,22 @@ jobs:
         run: npm audit --audit-level=high
       - name: Build production image
         run: docker build --tag ghamsu-attendance:ci .
+      - name: Run PostgreSQL integration tests
+        env:
+          RUN_DB_TESTS: '1'
+          TEST_DB_NAME: attendance_test
+          DB_USER: attendance_app
+          DB_PASSWORD: ci-password
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_NAME: attendance_test
+          ADMIN_EMAIL: admin@example.test
+          ADMIN_PASSWORD: AdminIntegration123!
+          SESSION_SECRET: ci-session-secret-at-least-32-characters-long
+          QR_SECRET: ci-qr-secret-at-least-32-characters-long
+          EMAIL_USER: ci@example.test
+          EMAIL_PASS: ci-password
+        run: npm run test:integration
       - name: Install Playwright browser
         run: npx --yes playwright@1.49.1 install chromium --with-deps
       - name: Run browser tests

@@ -37,8 +37,11 @@ function inlineScriptHashes() {
 // =========================================================================
 // 1. FAIL-FAST ENVIRONMENT VALIDATION
 // =========================================================================
-const requiredEnv = ['DB_USER', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT', 'SESSION_SECRET', 'ADMIN_PASSWORD', 'ADMIN_EMAIL', 'EMAIL_USER', 'EMAIL_PASS', 'QR_SECRET'];
+const databaseEnvIsComplete = Boolean(process.env.DATABASE_URL)
+    || ['DB_USER', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT'].every(key => process.env[key]);
+const requiredEnv = ['SESSION_SECRET', 'ADMIN_PASSWORD', 'ADMIN_EMAIL', 'EMAIL_USER', 'EMAIL_PASS', 'QR_SECRET'];
 const missingEnv = requiredEnv.filter(key => !process.env[key]);
+if (!databaseEnvIsComplete) missingEnv.push('DATABASE_URL or DB_USER/DB_HOST/DB_NAME/DB_PASSWORD/DB_PORT');
 
 if (missingEnv.length > 0) {
     console.error(`[FATAL ERROR] Missing required .env variables: ${missingEnv.join(', ')}`);

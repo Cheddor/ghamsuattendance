@@ -44,6 +44,7 @@ Do not run the seed command against production until you have deliberately chose
 - `npm run test:integration` runs the PostgreSQL-backed end-to-end workflow against the disposable database named by `TEST_DB_NAME`.
 - `npm run test:e2e` runs Playwright browser smoke tests for public rendering and protected-page redirects.
 - `node scripts/backup-database.js` creates a retained PostgreSQL custom-format backup; see [deploy/PRODUCTION_CHECKLIST.md](./deploy/PRODUCTION_CHECKLIST.md) for scheduling and restore requirements.
+- `npm run db:restore` performs a guarded custom-format restore; set `RESTORE_CONFIRM=YES` and target a disposable database only.
 - `/metrics` exposes protected request counters when `METRICS_TOKEN` is configured.
 - `/admin_management.html` provides protected audit-log viewing and admin-account status management.
 
@@ -55,7 +56,7 @@ To run it safely, create a disposable PostgreSQL database named in `TEST_DB_NAME
 
 ## Deployment
 
-The supported hosted deployment is the Render blueprint in [render.yaml](./render.yaml). It uses HTTPS, a managed reverse proxy, deploy-on-push, and `/health` integration. The self-hosted Docker/Caddy option is documented in [deploy/README.md](./deploy/README.md). Both paths expect an externally managed PostgreSQL instance; database provisioning, schema, backups, and restore drills are the remaining database workstream.
+The supported hosted deployment is the Render blueprint in [render.yaml](./render.yaml). It provisions a managed Render PostgreSQL database, injects its private connection string, uses HTTPS, deploy-on-push, and `/health` integration. The self-hosted Docker/Caddy option is documented in [deploy/README.md](./deploy/README.md) and still expects an externally managed PostgreSQL instance.
 
 The included [Dockerfile](./Dockerfile) builds a production image using `npm ci --omit=dev`, includes a container health check, and runs as the non-root `node` user.
 
