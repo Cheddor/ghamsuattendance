@@ -1,10 +1,7 @@
-(function installSecureFetch() {
+﻿(function installSecureFetch() {
     document.documentElement.classList.remove('no-js');
     document.querySelectorAll('.brand-logo-image, .clock-image').forEach(image => {
-        image.addEventListener('load', () => {
-            image.classList.add('is-ready');
-            image.parentElement?.classList.add('has-image');
-        });
+        const reveal = () => { image.classList.add('is-ready'); if (image.parentElement) image.parentElement.classList.add('has-image'); }; if (image.complete && image.naturalWidth > 0) reveal(); image.addEventListener('load', reveal); image.addEventListener('error', () => { image.style.display = 'none'; });
         image.addEventListener('error', () => image.remove());
     });
     const originalFetch = window.fetch.bind(window);
@@ -78,3 +75,4 @@
         if (action === 'logout' && typeof window.logout === 'function') window.logout();
     });
 }());
+
