@@ -8,7 +8,7 @@
     "start": "node server.js",
     "test": "node --test test/smoke.test.js test/integration.test.js",
     "test:integration": "node scripts/run-integration.js",
-    "test:e2e": "npx --yes playwright@1.49.1 test",
+    "test:e2e": "playwright test",
     "check": "node scripts/quality.js",
     "lint": "node scripts/lint.js",
     "format": "node scripts/format.js",
@@ -40,5 +40,8 @@
     "nodemailer": "^10.5.0",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }

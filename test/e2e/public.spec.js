@@ -3,7 +3,7 @@ const { test, expect } = require('playwright/test');
 test('landing page is usable without a CDN', async ({ page }) => {
     await page.goto('/');
     await expect(page).toHaveTitle(/Attendance/i);
-    await expect(page.getByRole('link', { name: /sign in/i })).toBeVisible();
+    await expect(page.getByRole('link', { name: /log in/i })).toBeVisible();
     await expect(page.locator('link[href*="cdn."]')).toHaveCount(0);
 });
 

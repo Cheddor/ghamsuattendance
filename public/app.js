@@ -1,5 +1,12 @@
 (function installSecureFetch() {
     document.documentElement.classList.remove('no-js');
+    document.querySelectorAll('.brand-logo-image, .clock-image').forEach(image => {
+        image.addEventListener('load', () => {
+            image.classList.add('is-ready');
+            image.parentElement?.classList.add('has-image');
+        });
+        image.addEventListener('error', () => image.remove());
+    });
     const originalFetch = window.fetch.bind(window);
     const mutatingMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -34,7 +41,30 @@
         const toggle = event.target.closest('[data-toggle-password]');
         if (toggle) {
             const input = document.getElementById(toggle.dataset.togglePassword);
-            if (input) input.type = input.type === 'password' ? 'text' : 'password';
+            if (input) {
+                const isHidden = input.type === 'password';
+                input.type = isHidden ? 'text' : 'password';
+                toggle.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+                toggle.textContent = isHidden ? 'Hide' : 'Show';
+            }
+            return;
+        }
+
+        const menuToggle = event.target.closest('.admin-menu-toggle');
+        if (menuToggle) {
+            const sidebar = document.querySelector('.admin-sidebar');
+            const backdrop = document.querySelector('.admin-drawer-backdrop');
+            const open = sidebar?.classList.toggle('is-open');
+            backdrop?.classList.toggle('is-open', Boolean(open));
+            menuToggle.setAttribute('aria-expanded', String(Boolean(open)));
+            backdrop?.setAttribute('aria-hidden', String(!open));
+            return;
+        }
+
+        if (event.target.closest('.admin-drawer-backdrop.is-open')) {
+            document.querySelector('.admin-sidebar')?.classList.remove('is-open');
+            event.target.classList.remove('is-open');
+            document.querySelector('.admin-menu-toggle')?.setAttribute('aria-expanded', 'false');
             return;
         }
 

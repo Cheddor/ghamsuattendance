@@ -3,46 +3,47 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>System Access</title>
+    <title>Admin sign in | Ghamsu Attendance</title>
     <link rel="stylesheet" href="/app.css">
     <script src="/app.js"></script>
+    <script src="/admin-login.js" defer></script>
 </head>
-<body class="bg-gray-900 text-gray-200 font-sans flex items-center justify-center h-screen p-4">
-    <div class="bg-gray-800 rounded-xl shadow-2xl p-8 w-full max-w-sm text-center border-t-4 border-red-600">
-        <h2 class="text-xl font-bold mb-6 text-gray-300">Restricted Access</h2>
-        <form id="adminLoginForm" class="space-y-4">
-            <input type="email" id="adminEmail" required autocomplete="username" class="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-lg text-center text-lg focus:outline-none focus:ring-2 focus:ring-red-500 text-white" placeholder="Administrator email">
-            <input type="password" id="adminPassword" required class="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-lg text-center text-lg focus:outline-none focus:ring-2 focus:ring-red-500 text-white" placeholder="Enter System Password">
-            <button type="submit" class="w-full bg-red-700 text-white font-bold py-3 px-4 rounded-lg hover:bg-red-600 transition">Authenticate</button>
-        </form>
-        <div id="messageBox" class="mt-4 text-center font-bold hidden p-3 rounded-lg text-sm"></div>
+<body class="admin-login-page">
+    <main class="login-shell">
+        <div class="login-clock-accent" aria-hidden="true"><span></span><img class="clock-image" src="/assets/ghamsu-clock.png" alt=""></div>
+        <section class="login-card" aria-labelledby="adminLoginTitle">
+            <div class="brand-lockup">
+                <div class="brand-logo-frame"><div class="brand-logo-mark" aria-hidden="true">G</div><img class="brand-logo-image" src="/assets/ghamsu-logo.png" alt="Ghamsu Attendance logo"></div>
+                <div>
+                    <p class="brand-name">GHAMSU</p>
+                    <p class="brand-caption">Attendance management</p>
+                </div>
+            </div>
+            <div class="login-heading">
+                <p class="eyebrow">Administrator access</p>
+                <h1 id="adminLoginTitle">Welcome back</h1>
+                <p>Sign in to manage services, members, and attendance.</p>
+            </div>
+            <form id="adminLoginForm" class="login-form" novalidate>
+                <div class="field-group">
+                    <label for="adminEmail">Administrator email</label>
+                    <input type="email" id="adminEmail" name="email" required autocomplete="username" inputmode="email" aria-describedby="adminEmailError" placeholder="you@example.com">
+                    <p id="adminEmailError" class="field-error" role="alert"></p>
+                </div>
+                <div class="field-group">
+                    <label for="adminPassword">Password</label>
+                    <div class="password-field">
+                        <input type="password" id="adminPassword" name="password" required autocomplete="current-password" aria-describedby="adminPasswordError" placeholder="Enter your password">
+                        <button type="button" class="password-toggle" data-toggle-password="adminPassword" aria-label="Show password">Show</button>
+                    </div>
+                    <p id="adminPasswordError" class="field-error" role="alert"></p>
+                </div>
+                <button type="submit" class="login-submit"><span class="button-label">Sign in</span><span class="button-spinner" aria-hidden="true"></span></button>
+            </form>
+            <div id="messageBox" class="login-message" role="alert" aria-live="polite" hidden></div>
+            <footer class="login-footer">Secure access for Ghamsu administrators</footer>
+        </section>
     </div>
 
-    <script>
-        document.getElementById('adminLoginForm').addEventListener('submit', async function(e) {
-            e.preventDefault();
-            const email = document.getElementById('adminEmail').value;
-            const password = document.getElementById('adminPassword').value;
-            const messageBox = document.getElementById('messageBox');
-            try {
-                const response = await fetch('/api/admin-login', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email, password })
-                });
-                const result = await response.json();
-                
-                if (result.success) {
-                    window.location.href = 'admin.html';
-                } else {
-                    messageBox.classList.remove('hidden');
-                    messageBox.className = "mt-4 text-red-400 bg-red-900 bg-opacity-50 p-2 rounded";
-                    messageBox.textContent = result.message;
-                }
-            } catch (error) {
-                alert("Network error.");
-            }
-        });
-    </script>
 </body>
 </html>

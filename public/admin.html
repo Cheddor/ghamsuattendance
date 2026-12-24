@@ -7,19 +7,35 @@
     <link rel="stylesheet" href="/app.css">
     <script src="/app.js"></script>
 </head>
-<body class="bg-gray-50 font-sans min-h-screen">
+<body class="admin-page">
 
     <!-- Navigation Bar -->
-    <nav class="bg-brand-blue text-white shadow-md mb-8">
-        <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
-            <h1 class="text-xl font-bold tracking-wider">Admin Portal</h1>
-            <button data-action="logout" class="text-sm hover:text-gray-300 transition-colors font-semibold">Logout</button>
-            <a href="/admin_management.html" class="text-sm underline font-semibold">Administration</a>
-        </div>
+    <nav class="admin-topbar" aria-label="Admin navigation">
+        <button class="admin-menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="adminNav">☰</button>
+        <a href="/admin.html" class="admin-brand" aria-label="Ghamsu Attendance dashboard">
+            <span class="brand-logo-frame"><span class="brand-logo-mark" aria-hidden="true">G</span><img class="brand-logo-image" src="/assets/ghamsu-logo.png" alt="Ghamsu Attendance logo"></span>
+            <span><span class="brand-name">GHAMSU</span><span class="brand-caption">Attendance management</span></span>
+        </a>
+        <div class="admin-context"><span><span class="admin-context-label">Current workspace</span><span class="admin-context-value">Admin dashboard</span></span><span class="status-badge is-active">Online</span></div>
+        <a href="/admin_management.html" class="admin-logout">Administration</a>
+        <button data-action="logout" class="admin-logout" type="button">Logout</button>
     </nav>
 
-    <!-- Main Content Grid (Restoring the 4-Card Layout) -->
-    <main class="max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+    <div id="adminNav" class="admin-drawer-backdrop" aria-hidden="true"></div>
+
+    <div class="admin-layout">
+        <aside class="admin-sidebar" aria-label="Dashboard sections">
+            <p class="admin-sidebar-label">Workspace</p>
+            <a class="admin-nav-link is-active" href="/admin.html"><span aria-hidden="true">⌂</span> Overview</a>
+            <button class="admin-nav-link" type="button" data-href="/members_list.html"><span aria-hidden="true">◎</span> Members</button>
+            <button class="admin-nav-link" type="button" data-href="/manual_checkin.html"><span aria-hidden="true">✓</span> Check-in</button>
+            <button class="admin-nav-link" type="button" data-href="/followup.html"><span aria-hidden="true">↗</span> Follow-up</button>
+            <p class="admin-sidebar-label admin-sidebar-label-spaced">Administration</p>
+            <button class="admin-nav-link" type="button" data-href="/admin_management.html"><span aria-hidden="true">⚙</span> Settings</button>
+        </aside>
+
+        <!-- Main Content Grid (Restoring the 4-Card Layout) -->
+        <main class="admin-main max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-2 gap-6">
 
         <!-- Attendance Overview -->
         <section class="md:col-span-2 bg-white p-6 rounded-lg shadow-md border-t-4 border-brand-blue">
@@ -188,7 +204,8 @@
             </button>
         </div>
 
-    </main>
+        </main>
+    </div>
 
     <!-- JavaScript Logic -->
     <script>
