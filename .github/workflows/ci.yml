@@ -12,6 +12,24 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      NODE_ENV: test
+      DB_USER: attendance_app
+      DB_PASSWORD: ci-password
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_NAME: attendance_test
+      DB_SSL: 'false'
+      ADMIN_EMAIL: admin@example.test
+      ADMIN_PASSWORD: AdminIntegration123!
+      SESSION_SECRET: ci-session-secret-at-least-32-characters-long
+      QR_SECRET: ci-qr-secret-at-least-32-characters-long
+      EMAIL_USER: ci@example.test
+      EMAIL_PASS: ci-password
+      EMAIL_PROVIDER: test
+      APP_DOMAIN: localhost
+      FRONTEND_URL: http://127.0.0.1:8000
+      CORS_ORIGIN: http://127.0.0.1:8000
     services:
       postgres:
         image: postgres:16
@@ -61,8 +79,12 @@ jobs:
           QR_SECRET: ci-qr-secret-at-least-32-characters-long
           EMAIL_USER: ci@example.test
           EMAIL_PASS: ci-password
+          EMAIL_PROVIDER: test
         run: npm run test:integration
       - name: Install Playwright browser
         run: npx --yes playwright@1.49.1 install chromium --with-deps
       - name: Run browser tests
+        env:
+          FRONTEND_URL: http://127.0.0.1:18100
+          CORS_ORIGIN: http://127.0.0.1:18100
         run: npm run test:e2e
