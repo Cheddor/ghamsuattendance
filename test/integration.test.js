@@ -1,3 +1,4 @@
+﻿/* global Headers, URL, fetch, AbortController, AbortSignal */
 const assert = require('node:assert/strict');
 const { after, before, describe, test } = require('node:test');
 const { execFileSync, spawn } = require('node:child_process');
@@ -90,13 +91,22 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
             PORT: String(port),
             SEED_MEMBER_NAME: 'Integration Seed Member',
             SEED_MEMBER_EMAIL: `seed-${Date.now()}@example.test`,
-            SEED_MEMBER_PASSWORD: testMemberPassword
+            SEED_MEMBER_PASSWORD: testMemberPassword,
+            EMAIL_PROVIDER: 'test',
+            // Keep dotenv from re-injecting the developer's production URL.
+            DATABASE_URL: ''
         };
         execFileSync(process.execPath, [path.join('database', 'migrate.js')], { cwd: process.cwd(), env, stdio: 'inherit' });
         execFileSync(process.execPath, [path.join('database', 'seed.js')], { cwd: process.cwd(), env, stdio: 'inherit' });
         server = spawn(process.execPath, ['server.js'], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] });
         await waitForServer(server);
-        db = new Pool({ ...env, database: process.env.TEST_DB_NAME });
+        db = new Pool({
+            host: env.DB_HOST,
+            port: env.DB_PORT,
+            database: process.env.TEST_DB_NAME,
+            user: env.DB_USER,
+            password: env.DB_PASSWORD,
+        });
     });
 
     after(() => { if (server && !server.killed) server.kill(); });
@@ -164,6 +174,9 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
 
         const forgotUnknown = await member.json('/api/forgot-password', { email: `missing-${Date.now()}@example.test` });
         assert.equal(forgotUnknown.status, 200);
+        const forgotKnown = await member.json('/api/forgot-password', { email });
+        assert.equal(forgotKnown.status, 200);
+        assert.match((await forgotKnown.json()).message, /If that email is registered/);
         const resetToken = crypto.randomBytes(32).toString('hex');
         const resetHash = crypto.createHash('sha256').update(resetToken).digest('hex');
         const memberRecord = await db.query('SELECT id FROM members WHERE email = $1', [email]);
@@ -171,10 +184,29 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
             "INSERT INTO password_reset_tokens (member_id, token_hash, expires_at) VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '15 minutes')",
             [memberRecord.rows[0].id, resetHash]
         );
+        const validToken = await member.request(`/api/password-reset/validate?token=${resetToken}`);
+        assert.equal(validToken.status, 200);
         const reset = await member.json('/api/reset-password', { token: resetToken, new_password: 'ResetMember123!' });
         assert.equal(reset.status, 200);
         const reusedReset = await member.json('/api/reset-password', { token: resetToken, new_password: testMemberPassword });
         assert.equal(reusedReset.status, 400);
+        const oldPasswordClient = client();
+        await oldPasswordClient.request('/member_login.html');
+        const oldLogin = await oldPasswordClient.json('/api/member-login', { email, password: testMemberPassword });
+        assert.equal(oldLogin.status, 401);
+        const newPasswordClient = client();
+        await newPasswordClient.request('/member_login.html');
+        const newLogin = await newPasswordClient.json('/api/member-login', { email, password: 'ResetMember123!' });
+        assert.equal(newLogin.status, 200);
+
+        const expiredToken = crypto.randomBytes(32).toString('hex');
+        const expiredHash = crypto.createHash('sha256').update(expiredToken).digest('hex');
+        await db.query(
+            "INSERT INTO password_reset_tokens (member_id, token_hash, expires_at) VALUES ($1, $2, CURRENT_TIMESTAMP - INTERVAL '1 minute')",
+            [memberRecord.rows[0].id, expiredHash]
+        );
+        const expired = await member.request(`/api/password-reset/validate?token=${expiredToken}`);
+        assert.equal(expired.status, 400);
 
         const ended = await admin.json(`/api/events/${eventId}/end`, {}, { method: 'POST' });
         assert.equal(ended.status, 200);
@@ -182,3 +214,4 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
 
     after(async () => { if (db) await db.end(); });
 });
+
