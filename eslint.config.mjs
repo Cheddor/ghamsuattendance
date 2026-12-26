@@ -1,4 +1,4 @@
-export default [
+﻿export default [
   {
     ignores: ['node_modules/**', 'coverage/**', 'public/vendor/**'],
   },
@@ -7,7 +7,8 @@ export default [
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'commonjs',
-      globals: {
+            Headers: 'readonly',
+      URL: 'readonly',
   console: 'readonly',
   process: 'readonly',
   require: 'readonly',
@@ -31,3 +32,4 @@ export default [
     },
   },
 ];
+
