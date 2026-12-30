@@ -1,9 +1,20 @@
 ﻿(function installSecureFetch() {
     document.documentElement.classList.remove('no-js');
-    document.querySelectorAll('.brand-logo-image, .clock-image').forEach(image => {
-        const reveal = () => { image.classList.add('is-ready'); if (image.parentElement) image.parentElement.classList.add('has-image'); }; if (image.complete && image.naturalWidth > 0) reveal(); image.addEventListener('load', reveal); image.addEventListener('error', () => { image.style.display = 'none'; });
-        image.addEventListener('error', () => image.remove());
-    });
+    function revealBrandAssets() {
+        document.querySelectorAll('.brand-logo-image, .clock-image').forEach(image => {
+            const reveal = () => {
+                if (image.naturalWidth > 0) {
+                    image.classList.add('is-ready');
+                    image.parentElement?.classList.add('has-image');
+                }
+            };
+            if (image.complete && image.naturalWidth > 0) reveal();
+            image.addEventListener('load', reveal, { once: true });
+            image.addEventListener('error', () => image.remove(), { once: true });
+        });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', revealBrandAssets, { once: true });
+    else revealBrandAssets();
     const originalFetch = window.fetch.bind(window);
     const mutatingMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 

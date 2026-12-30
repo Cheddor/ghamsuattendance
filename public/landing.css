@@ -23,6 +23,9 @@ a { color: inherit; }
 .header-inner, .footer-inner { min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); font-size: 1rem; font-weight: 800; letter-spacing: -.02em; text-decoration: none; }
 .brand-mark { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 10px; background: var(--blue); color: #fff; font-size: 1.05rem; box-shadow: 0 8px 18px rgba(34, 86, 216, .25); }
+.brand-logo-frame { width: 42px; height: 42px; }
+.brand-logo-frame .brand-logo-image { width: 100%; height: 100%; padding: 2px; background: #fff; border: 2px solid #dce4ff; box-shadow: 0 0 0 3px rgba(34,86,216,.1); }
+.brand-logo-frame.has-image .brand-mark { display: none; }
 .header-label { color: var(--muted); font-size: .8rem; font-weight: 600; }
 .main-content { min-height: calc(100vh - 153px); display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, .8fr); align-items: center; gap: 72px; padding: 72px 0; }
 .eyebrow { margin-bottom: 18px; color: var(--blue); font-size: .72rem; font-weight: 800; letter-spacing: .18em; }
@@ -40,6 +43,9 @@ h1 span { color: var(--blue); }
 .help-text a { color: var(--blue); font-weight: 700; text-decoration: none; }
 .help-text a:hover { text-decoration: underline; }
 .welcome-art { position: relative; min-height: 420px; overflow: hidden; border-radius: 32px; background: linear-gradient(145deg, #e9efff 0%, #f8faff 58%, #eef4ff 100%); }
+.landing-cloth-accent { position: absolute; z-index: 0; inset: 0; overflow: hidden; background: linear-gradient(135deg, rgba(16,42,86,.85), rgba(63,81,181,.45)); }
+.cloth-image { width: 100%; height: 100%; object-fit: cover; opacity: .12; mix-blend-mode: screen; }
+.welcome-art > :not(.landing-cloth-accent) { z-index: 1; }
 .art-orbit, .art-sun, .art-card, .art-dot { position: absolute; }
 .art-orbit { border: 1px solid rgba(34, 86, 216, .15); border-radius: 50%; }
 .orbit-one { width: 420px; height: 420px; top: 30px; left: -40px; }

@@ -65,7 +65,16 @@ docker build -t gspro-attendance .
 docker run --env-file .env -p 8000:8000 gspro-attendance
 ```
 
-For production, place the application behind TLS termination/reverse proxy, provide secrets through the platform secret manager, restrict database network access, configure SMTP, set `NODE_ENV=production`, and back up PostgreSQL before applying future migrations.
+For production, place the application behind TLS termination/reverse proxy, provide secrets through the platform secret manager, restrict database network access, set `NODE_ENV=production`, and back up PostgreSQL before applying future migrations.
+
+### Production email (Render)
+
+Render Free should use Brevo over HTTPS rather than Gmail SMTP. Create a Brevo transactional API key, verify the sender address/domain, then add these variables to the Render service (never commit them):
+
+- `BREVO_API_KEY`: the Brevo API key (`xkeysib-...`).
+- `EMAIL_FROM`: a sender such as `Ghamsu Attendance <noreply@your-verified-domain.com>`.
+
+The app sends reset links to `/reset_password.html?token=...`; tokens are random, stored only as SHA-256 hashes, expire after 15 minutes, and are single-use. `EMAIL_USER` and `EMAIL_PASS` remain available only as a local SMTP fallback when `BREVO_API_KEY` is not set. After deployment, open `/forgot-password.html`, submit a registered address, use the received link, and verify that the new password logs in while the old password is rejected.
 
 ## Repository workflow
 

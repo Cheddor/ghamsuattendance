@@ -15,7 +15,7 @@ const jwt = require('jsonwebtoken');
 const pool = require('./config/db');
 const csrfProtection = require('./middleware/csrf');
 const { requireAdminAPI, requireMemberAPI, requireAdminPage, requireMemberPage } = require('./middleware/auth');
-const transporter = require('./services/email');
+const { sendEmail } = require('./services/email');
 const requestLogging = require('./middleware/request-logging');
 const logger = require('./services/logger');
 const { reportError } = require('./services/error-monitoring');
@@ -37,10 +37,15 @@ function inlineScriptHashes() {
 // =========================================================================
 // 1. FAIL-FAST ENVIRONMENT VALIDATION
 // =========================================================================
+const isProduction = process.env.NODE_ENV === 'production';
 const databaseEnvIsComplete = Boolean(process.env.DATABASE_URL)
     || ['DB_USER', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT'].every(key => process.env[key]);
-const requiredEnv = ['SESSION_SECRET', 'ADMIN_PASSWORD', 'ADMIN_EMAIL', 'EMAIL_USER', 'EMAIL_PASS', 'QR_SECRET'];
+const requiredEnv = ['SESSION_SECRET', 'ADMIN_PASSWORD', 'ADMIN_EMAIL', 'QR_SECRET'];
 const missingEnv = requiredEnv.filter(key => !process.env[key]);
+if (isProduction) {
+    missingEnv.push(...['APP_DOMAIN', 'FRONTEND_URL', 'CORS_ORIGIN'].filter(key => !process.env[key]));
+    missingEnv.push(...['BREVO_API_KEY', 'EMAIL_FROM'].filter(key => !process.env[key]));
+}
 if (!databaseEnvIsComplete) missingEnv.push('DATABASE_URL or DB_USER/DB_HOST/DB_NAME/DB_PASSWORD/DB_PORT');
 
 if (missingEnv.length > 0) {
@@ -61,7 +66,7 @@ if (process.env.NODE_ENV === 'production') {
 
 const app = express();
 app.disable('x-powered-by');
-if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
+app.set('trust proxy', isProduction ? 1 : false);
 app.use(requestLogging);
 
 // =========================================================================
@@ -94,12 +99,41 @@ app.use(helmet({
 }));
 
 app.use(express.json({ limit: '10kb' })); 
-const corsOrigin = process.env.CORS_ORIGIN || process.env.FRONTEND_URL || false;
-app.use(cors({ origin: corsOrigin, credentials: true }));
+function normalizeOrigin(value) {
+    if (!value) return null;
+    const candidate = value.includes('://') ? value : `https://${value}`;
+    try {
+        const url = new URL(candidate);
+        return url.origin;
+    } catch {
+        return null;
+    }
+}
+
+const allowedOrigins = new Set(
+    [process.env.CORS_ORIGIN, process.env.FRONTEND_URL, process.env.APP_DOMAIN]
+        .flatMap(value => String(value || '').split(','))
+        .map(value => normalizeOrigin(value.trim()))
+        .filter(Boolean)
+);
+
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+        return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    },
+    credentials: true
+}));
 
 const globalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 500 });
 app.use('/api/', globalLimiter);
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5 });
+const passwordResetLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false
+});
 
 // =========================================================================
 // 4. PERSISTENT POSTGRESQL SESSIONS
@@ -108,7 +142,14 @@ app.use(session({
     store: new pgSession({ pool: pool, tableName: 'session', createTableIfMissing: false }),
     secret: process.env.SESSION_SECRET,
     resave: false, saveUninitialized: false, name: 'ghamsu_sid', 
-    cookie: { maxAge: 1000 * 60 * 60 * 8, secure: process.env.NODE_ENV === 'production', httpOnly: true, sameSite: 'lax' }
+    proxy: isProduction,
+    cookie: {
+        maxAge: 1000 * 60 * 60 * 8,
+        secure: isProduction,
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/'
+    }
 }));
 app.use(csrfProtection);
 // Administrative reporting and account-management routes live in a dedicated
@@ -753,8 +794,7 @@ app.post('/api/followup', requireAdminAPI, async (req, res) => {
         // Loop through absentees and send an email to each
         for (let person of absenteeQuery.rows) {
             if (person.email) {
-                await transporter.sendMail({
-                    from: `"Admin Team" <${process.env.EMAIL_USER}>`,
+                await sendEmail({
                     to: person.email,
                     subject: 'We missed you today!',
                     html: `
@@ -777,25 +817,29 @@ app.post('/api/followup', requireAdminAPI, async (req, res) => {
     }
 });
 
-// PASSWORD RECOVERY (NODEMAILER & JWT)
-app.post('/api/forgot-password', [body('email').trim().isEmail()], checkValidation, async (req, res) => {
+// PASSWORD RECOVERY (single-use hashed reset links)
+const passwordResetMessage = 'If that email is registered, a reset link has been sent.';
+app.post('/api/forgot-password', passwordResetLimiter, [body('email').trim().normalizeEmail().isEmail()], async (req, res) => {
+    if (!validationResult(req).isEmpty()) return res.json({ success: true, message: passwordResetMessage });
+    let memberId;
+    let tokenHash;
     try {
-        const { email } = req.body;
+        const email = req.body.email.toLowerCase();
         const member = await pool.query('SELECT id, email FROM members WHERE email = $1', [email]);
-        if (member.rows.length === 0) return res.status(200).json({ success: true, message: "If registered, a reset link was sent." });
+        if (member.rows.length === 0) return res.status(200).json({ success: true, message: passwordResetMessage });
 
         const resetToken = crypto.randomBytes(32).toString('hex');
-        const tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
-        await pool.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND used_at IS NULL', [member.rows[0].id]);
+        tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+        memberId = member.rows[0].id;
+        await pool.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND used_at IS NULL', [memberId]);
         await pool.query(
             'INSERT INTO password_reset_tokens (member_id, token_hash, expires_at) VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL \'15 minutes\')',
-            [member.rows[0].id, tokenHash]
+            [memberId, tokenHash]
         );
         const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-        const resetLink = `${baseUrl}/reset-password.html?token=${resetToken}`;
+        const resetLink = `${baseUrl}/reset_password.html?token=${resetToken}`;
         
-        await transporter.sendMail({
-            from: `"Admin Team" <${process.env.EMAIL_USER}>`,
+        await sendEmail({
             to: email,
             subject: 'Secure Password Reset Request',
             html: `<div style="font-family: Arial, sans-serif;">
@@ -805,12 +849,27 @@ app.post('/api/forgot-password', [body('email').trim().isEmail()], checkValidati
         });
         
         logAudit('PASSWORD_RESET_REQUEST', `Sent email reset link to: ${email}`);
-        res.json({ success: true, message: "If registered, a reset link was sent." });
+        res.json({ success: true, message: passwordResetMessage });
     } catch (err) { 
         console.error("Email Error:", err);
-        res.status(500).json({ success: false, message: "Failed to send email. Check server logs." }); 
+        if (memberId && tokenHash) {
+            await pool.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND token_hash = $2', [memberId, tokenHash]).catch(() => {});
+        }
+        res.status(503).json({ success: false, message: 'Could not send email. Please try again.' });
     }
-}); // <-- This closing bracket and parenthesis is what was missing
+});
+
+app.get('/api/password-reset/validate', async (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    if (!token) return res.status(400).json({ success: false, message: 'Invalid or expired reset link.' });
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const result = await pool.query(
+        'SELECT 1 FROM password_reset_tokens WHERE token_hash = $1 AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP',
+        [tokenHash]
+    );
+    if (!result.rows.length) return res.status(400).json({ success: false, message: 'Invalid or expired reset link.' });
+    res.json({ success: true });
+});
 
 app.post('/api/reset-password', [
     body('token').trim().notEmpty(),
@@ -835,12 +894,13 @@ app.post('/api/reset-password', [
         }
         const hashedPassword = await bcrypt.hash(new_password, 12);
         await client.query('UPDATE members SET password = $1 WHERE id = $2', [hashedPassword, tokenResult.rows[0].member_id]);
-        await client.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = $1', [tokenResult.rows[0].id]);
+        await client.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND used_at IS NULL', [tokenResult.rows[0].member_id]);
         await client.query('COMMIT');
         
         logAudit('PASSWORD_RESET', `Password updated successfully for member ID: ${tokenResult.rows[0].member_id}`);
         res.json({ success: true, message: "Password updated successfully." });
     } catch (err) { 
+        if (client) await client.query('ROLLBACK').catch(() => {});
         res.status(400).json({ success: false, message: "Invalid request." }); 
     } finally {
         if (client) client.release();
@@ -1071,6 +1131,8 @@ app.get('/projector.html', requireAdminPage, (req, res) => res.sendFile(path.joi
 app.get('/manual_checkin.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'manual_checkin.html')));
 app.get('/followup.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'followup.html')));
 app.get('/member_dashboard.html', requireMemberPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'member_dashboard.html')));
+app.get('/forget_password.html', (req, res) => res.sendFile(path.join(__dirname, 'public', 'forgot-password.html')));
+app.get('/reset_password.html', (req, res) => res.sendFile(path.join(__dirname, 'public', 'reset-password.html')));
 
 app.use(express.static('public'));
 
