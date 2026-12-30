@@ -30,13 +30,21 @@
     <!-- Main Content -->
     <main class="max-w-7xl mx-auto px-4">
         <div class="bg-white p-6 rounded-lg shadow-md border-t-4 border-brand-purple">
-            <div class="flex justify-between items-center mb-6">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
                 <h2 class="text-2xl font-bold text-gray-800">Member Directory</h2>
-                <span id="memberCount" class="bg-brand-blue text-white text-sm font-bold px-3 py-1 rounded-full">0 Members</span>
+                <div class="flex flex-wrap items-center gap-3">
+                    <span id="memberCount" class="bg-brand-blue text-white text-sm font-bold px-3 py-1 rounded-full">0 Members</span>
+                    <a href="/api/admin/members/export.csv" class="rounded bg-indigo-700 px-3 py-2 text-sm font-semibold text-white">Export CSV</a>
+                </div>
             </div>
-            <label for="directorySearch" class="mb-4 block text-sm font-semibold text-gray-700">Search members
-                <input id="directorySearch" type="search" autocomplete="off" placeholder="Name or email" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal sm:max-w-md">
-            </label>
+            <div class="mb-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_200px]">
+                <label for="directorySearch" class="block text-sm font-semibold text-gray-700">Search members
+                    <input id="directorySearch" type="search" autocomplete="off" placeholder="Name or email" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal">
+                </label>
+                <label for="memberStatusFilter" class="block text-sm font-semibold text-gray-700">Status
+                    <select id="memberStatusFilter" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal"><option value="all">All members</option><option value="active">Active</option><option value="disabled">Disabled</option></select>
+                </label>
+            </div>
             
             <div class="overflow-x-auto">
                 <table class="min-w-full bg-white">
@@ -45,7 +53,8 @@
                             <th class="py-3 px-4 text-left font-semibold">ID</th>
                             <th class="py-3 px-4 text-left font-semibold">Full Name</th>
                             <th class="py-3 px-4 text-left font-semibold">Email Address</th>
-                            <th class="py-3 px-4 text-left font-semibold">Profile</th>
+                            <th class="py-3 px-4 text-left font-semibold">Status</th>
+                            <th class="py-3 px-4 text-left font-semibold">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="membersTableBody" class="text-gray-700 divide-y">
@@ -54,6 +63,10 @@
                         </tr>
                     </tbody>
                 </table>
+            </div>
+            <div class="mt-4 flex items-center justify-between gap-3">
+                <p id="memberPageStatus" class="text-sm text-gray-600" role="status">Page 1</p>
+                <div class="flex gap-2"><button id="previousMembers" type="button" class="rounded border px-3 py-2 disabled:opacity-50">Previous</button><button id="nextMembers" type="button" class="rounded border px-3 py-2 disabled:opacity-50">Next</button></div>
             </div>
         </div>
     </main>
@@ -90,24 +103,31 @@
     <script>
         let selectedMemberId = null;
         let directoryMembers = [];
+        let currentPage = 1;
+        let pageCount = 1;
 
         async function loadMembers() {
             try {
-                const response = await fetch('/api/members');
+                const params = new URLSearchParams({
+                    page: String(currentPage),
+                    limit: '25',
+                    search: document.getElementById('directorySearch').value.trim(),
+                    status: document.getElementById('memberStatusFilter').value
+                });
+                const response = await fetch(`/api/members?${params}`);
                 const data = await response.json();
-                
+                if (!response.ok || !data.success) throw new Error(data.message || 'Member directory unavailable.');
                 const tbody = document.getElementById('membersTableBody');
                 const countBadge = document.getElementById('memberCount');
                 tbody.replaceChildren();
 
-                if (data.success && data.members.length > 0) {
-                    directoryMembers = data.members;
-                    renderMemberDirectory();
-                } else {
-                    directoryMembers = [];
-                    countBadge.innerText = '0 Members';
-                    showTableMessage(tbody, 'No members found in the database.');
-                }
+                directoryMembers = data.members;
+                pageCount = Math.max(1, data.pagination.pages);
+                countBadge.textContent = `${data.pagination.total} ${data.pagination.total === 1 ? 'Member' : 'Members'}`;
+                document.getElementById('memberPageStatus').textContent = `Page ${currentPage} of ${pageCount}`;
+                document.getElementById('previousMembers').disabled = currentPage <= 1;
+                document.getElementById('nextMembers').disabled = currentPage >= pageCount;
+                renderMemberDirectory();
             } catch (error) {
                 console.error("Error loading members:", error);
                 showTableMessage(document.getElementById('membersTableBody'), 'Failed to load directory.', true);
@@ -116,17 +136,13 @@
 
         function renderMemberDirectory() {
             const tbody = document.getElementById('membersTableBody');
-            const countBadge = document.getElementById('memberCount');
-            const search = document.getElementById('directorySearch').value.trim().toLowerCase();
-            const filteredMembers = directoryMembers.filter(member => `${member.full_name} ${member.email}`.toLowerCase().includes(search));
             tbody.replaceChildren();
-            countBadge.innerText = `${filteredMembers.length} ${filteredMembers.length === 1 ? 'Member' : 'Members'}`;
-            if (!filteredMembers.length) {
-                showTableMessage(tbody, directoryMembers.length ? 'No members match that search.' : 'No members found in the database.');
+            if (!directoryMembers.length) {
+                showTableMessage(tbody, 'No members match these filters.');
                 return;
             }
 
-            filteredMembers.forEach((member, index) => {
+            directoryMembers.forEach((member, index) => {
                         const row = document.createElement('tr');
                         row.className = `${index % 2 === 0 ? 'bg-gray-50' : 'bg-white'} hover:bg-gray-100`;
                         [member.id, member.full_name, member.email].forEach((value, column) => {
@@ -135,6 +151,10 @@
                             cell.textContent = value;
                             row.appendChild(cell);
                         });
+                        const statusCell = document.createElement('td');
+                        statusCell.className = 'py-3 px-4 text-sm';
+                        statusCell.textContent = member.is_active ? 'Active' : 'Disabled';
+                        row.appendChild(statusCell);
                         const actionCell = document.createElement('td');
                         actionCell.className = 'py-3 px-4';
                         const viewButton = document.createElement('button');
@@ -143,6 +163,12 @@
                         viewButton.textContent = 'View profile';
                         viewButton.addEventListener('click', () => openMemberProfile(member.id));
                         actionCell.appendChild(viewButton);
+                        const statusButton = document.createElement('button');
+                        statusButton.type = 'button';
+                        statusButton.className = 'ml-3 text-sm font-semibold text-red-700 hover:underline';
+                        statusButton.textContent = member.is_active ? 'Disable' : 'Reactivate';
+                        statusButton.addEventListener('click', () => changeMemberStatus(member.id, !member.is_active));
+                        actionCell.appendChild(statusButton);
                         row.appendChild(actionCell);
                         tbody.appendChild(row);
             });
@@ -151,11 +177,26 @@
         function showTableMessage(tbody, text, isError = false) {
             const row = document.createElement('tr');
             const cell = document.createElement('td');
-            cell.colSpan = 4;
+            cell.colSpan = 5;
             cell.className = `py-4 text-center ${isError ? 'text-red-600 font-bold' : 'text-gray-500 italic'}`;
             cell.textContent = text;
             row.appendChild(cell);
             tbody.appendChild(row);
+        }
+
+        async function changeMemberStatus(memberId, isActive) {
+            try {
+                const response = await fetch(`/api/admin/members/${encodeURIComponent(memberId)}/status`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ is_active: isActive })
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.message || 'Could not update member.');
+                await loadMembers();
+            } catch (error) {
+                alert(error.message);
+            }
         }
 
         async function openMemberProfile(memberId) {
@@ -262,7 +303,6 @@
                 const result = await response.json();
                 if (!response.ok || !result.success) throw new Error(result.message || 'Correction failed.');
                 await openMemberProfile(selectedMemberId);
-                loadStats();
                 loadMembers();
             } catch (error) {
                 alert(error.message);
@@ -278,7 +318,20 @@
         document.addEventListener('keydown', (event) => {
             if (event.key === 'Escape') document.getElementById('profileOverlay').classList.add('hidden');
         });
-        document.getElementById('directorySearch').addEventListener('input', renderMemberDirectory);
+        document.getElementById('directorySearch').addEventListener('input', () => {
+            currentPage = 1;
+            loadMembers();
+        });
+        document.getElementById('memberStatusFilter').addEventListener('change', () => {
+            currentPage = 1;
+            loadMembers();
+        });
+        document.getElementById('previousMembers').addEventListener('click', () => {
+            if (currentPage > 1) { currentPage -= 1; loadMembers(); }
+        });
+        document.getElementById('nextMembers').addEventListener('click', () => {
+            if (currentPage < pageCount) { currentPage += 1; loadMembers(); }
+        });
 
         async function logout() {
             await fetch('/api/logout', { method: 'POST' });

@@ -34,7 +34,19 @@ function waitForServer(child) {
 before(async () => {
   server = spawn(process.execPath, ['server.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(port), NODE_ENV: 'test' },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      NODE_ENV: 'test',
+      TEST_SESSION_STORE: 'memory',
+      SESSION_SECRET: 'smoke-test-session-secret',
+      ADMIN_PASSWORD: 'SmokeAdmin123!',
+      ADMIN_EMAIL: 'smoke-admin@example.test',
+      EMAIL_USER: 'smoke@example.test',
+      EMAIL_PASS: 'smoke-test-password',
+      QR_SECRET: 'smoke-test-qr-secret',
+      DATABASE_URL: 'postgres://test:test@127.0.0.1:5432/test'
+    },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   await waitForServer(server);
@@ -58,6 +70,12 @@ test('protects the member dashboard', async () => {
   const response = await fetch(`${baseUrl}/member_dashboard.html`, { redirect: 'manual' });
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('location'), '/member_login.html');
+});
+
+test('member dashboard has no attendance-link input', () => {
+  const dashboard = fs.readFileSync(path.join(process.cwd(), 'public', 'member_dashboard.html'), 'utf8');
+  assert.doesNotMatch(dashboard, /checkinLinkForm|id=["']checkinLink["']/i);
+  assert.match(dashboard, /notificationsToggle/);
 });
 
 test('reports database health without exposing credentials', async () => {

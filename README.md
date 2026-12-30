@@ -31,7 +31,7 @@ The server listens on `http://localhost:8000` by default. Do not use placeholder
 1. Install PostgreSQL and create a dedicated database, for example `attendance`.
 2. In DBeaver, create a PostgreSQL connection using the host, port, database, username, and password from `.env`.
 3. Verify the connection in DBeaver, then run `npm run db:migrate` from the project folder. This creates the tables and indexes; migrations are tracked in `schema_migrations` and are safe to run again.
-4. For local testing only, set `SEED_MEMBER_EMAIL` and `SEED_MEMBER_PASSWORD` in `.env`, then run `npm run db:seed`. This also creates the database-backed administrator from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+4. For local testing only, set `SEED_MEMBER_EMAIL` and `SEED_MEMBER_PASSWORD` in `.env`, then run `npm run db:seed`. This creates the database-backed administrator from `ADMIN_EMAIL` and `ADMIN_PASSWORD`; optionally set `OWNER_EMAIL` to select a separate Owner login (it uses `ADMIN_PASSWORD` when first seeded).
 5. Start the server and open `http://localhost:8000/health`. HTTP 200 means the database is connected; HTTP 503 means the application cannot reach PostgreSQL.
 
 Do not run the seed command against production until you have deliberately chosen the account details. It upserts one member and replaces that member's password on each run.
@@ -46,7 +46,7 @@ Do not run the seed command against production until you have deliberately chose
 - `node scripts/backup-database.js` creates a retained PostgreSQL custom-format backup; see [deploy/PRODUCTION_CHECKLIST.md](./deploy/PRODUCTION_CHECKLIST.md) for scheduling and restore requirements.
 - `npm run db:restore` performs a guarded custom-format restore; set `RESTORE_CONFIRM=YES` and target a disposable database only.
 - `/metrics` exposes protected request counters when `METRICS_TOKEN` is configured.
-- `/admin_management.html` provides protected audit-log viewing and admin-account status management.
+- `/admin_management.html` provides audit logs and Owner-only admin approval, suspension, promotion, and removal controls. If `OWNER_EMAIL` is omitted, the first admin is Owner (or the configured fallback address when already present).
 
 The smoke tests cover application boot, public serving, and unauthenticated page protection. The integration suite covers authentication, registration, events, QR self-check-in, duplicate prevention, manual check-in, exports, follow-up contacts, password-reset validation, and event closure. It is opt-in so a normal local test run never mutates a database.
 

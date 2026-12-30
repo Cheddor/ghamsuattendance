@@ -42,7 +42,7 @@
                 const service = await serviceResponse.json();
                 if (!membersResponse.ok || !data.success) throw new Error(data.message || 'Unable to load member roster.');
 
-                members = data.members;
+                members = data.members.filter(member => member.is_active);
                 const isOpen = service.success && service.event?.status === 'Active';
                 document.getElementById('serviceStatus').textContent = isOpen
                     ? `Open: ${service.event.event_type} · ${new Date(`${service.event.event_date}T00:00:00`).toLocaleDateString()}`

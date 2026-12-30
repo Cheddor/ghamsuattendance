@@ -10,7 +10,7 @@ const path = require('path');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
-const { body, validationResult } = require('express-validator');
+const { body, param, validationResult } = require('express-validator');
 const jwt = require('jsonwebtoken');
 const pool = require('./config/db');
 const csrfProtection = require('./middleware/csrf');
@@ -127,19 +127,24 @@ app.use(cors({
 
 const globalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 500 });
 app.use('/api/', globalLimiter);
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5 });
 const passwordResetLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 5,
     standardHeaders: true,
     legacyHeaders: false
 });
+const adminAuthLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
+const memberAuthLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false });
+const sensitiveAdminLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 80, standardHeaders: true, legacyHeaders: false });
 
 // =========================================================================
 // 4. PERSISTENT POSTGRESQL SESSIONS
 // =========================================================================
+const sessionStore = process.env.NODE_ENV === 'test' && process.env.TEST_SESSION_STORE === 'memory'
+    ? new session.MemoryStore()
+    : new pgSession({ pool: pool, tableName: 'session', createTableIfMissing: false });
 app.use(session({
-    store: new pgSession({ pool: pool, tableName: 'session', createTableIfMissing: false }),
+    store: sessionStore,
     secret: process.env.SESSION_SECRET,
     resave: false, saveUninitialized: false, name: 'ghamsu_sid', 
     proxy: isProduction,
@@ -200,17 +205,17 @@ app.get('/metrics', (req, res) => {
     res.type('text/plain').send(metrics.prometheus());
 });
 
-app.post('/api/admin-login', authLimiter, async (req, res) => {
+app.post('/api/admin-login', adminAuthLimiter, async (req, res) => {
     const email = String(req.body.email || process.env.ADMIN_EMAIL || '').trim().toLowerCase();
     const password = String(req.body.password || '');
     try {
-        const result = await pool.query('SELECT id, password FROM admins WHERE LOWER(email) = $1 AND is_active = TRUE', [email]);
+        const result = await pool.query('SELECT id, password, is_owner FROM admins WHERE LOWER(email) = $1 AND is_active = TRUE AND is_approved = TRUE', [email]);
         const valid = result.rows.length > 0 && await bcrypt.compare(password, result.rows[0].password);
         if (!valid) {
             logAudit('ADMIN_LOGIN_FAILED', `Failed attempt for ${email || 'unknown email'} from IP: ${req.ip}`);
             return res.status(401).json({ success: false, message: 'Invalid credentials.' });
         }
-        await regenerateSession(req, { isAdmin: true, adminId: result.rows[0].id });
+        await regenerateSession(req, { isAdmin: true, adminId: result.rows[0].id, isOwner: result.rows[0].is_owner });
         logAudit('ADMIN_LOGIN', `Admin authenticated from IP: ${req.ip}`);
         res.json({ success: true });
     } catch (error) {
@@ -219,13 +224,13 @@ app.post('/api/admin-login', authLimiter, async (req, res) => {
     }
 });
 
-app.post('/api/member-login', authLimiter, [
+app.post('/api/member-login', memberAuthLimiter, [
     body('email').trim().escape().notEmpty(), // Switched to email for consistency with recovery
     body('password').trim().notEmpty()
 ], checkValidation, async (req, res) => {
     try {
         const { email, password } = req.body;
-        const memberQuery = await pool.query('SELECT id, password FROM members WHERE email = $1', [email]);
+        const memberQuery = await pool.query('SELECT id, password FROM members WHERE email = $1 AND is_active = TRUE', [email]);
         if (memberQuery.rows.length === 0) return res.status(404).json({ success: false, message: "Account not found." });
         
         const isMatch = await bcrypt.compare(password, memberQuery.rows[0].password);
@@ -279,6 +284,57 @@ app.get('/api/me', requireMemberAPI, async (req, res) => {
     } catch (err) { res.status(500).json({ success: false }); }
 });
 
+app.get('/api/member/notifications', requireMemberAPI, async (req, res) => {
+    try {
+        const [notifications, unread] = await Promise.all([
+            pool.query(`
+                SELECT n.id, n.title, n.body, n.created_at, r.read_at, r.delivered_at
+                FROM notification_recipients r
+                JOIN notifications n ON n.id = r.notification_id
+                WHERE r.member_id = $1
+                ORDER BY n.created_at DESC, n.id DESC
+                LIMIT 100
+            `, [req.session.memberId]),
+            pool.query('SELECT COUNT(*)::int AS total FROM notification_recipients WHERE member_id = $1 AND read_at IS NULL', [req.session.memberId])
+        ]);
+        res.json({ success: true, unread_count: unread.rows[0].total, notifications: notifications.rows });
+    } catch (error) {
+        console.error('Member notification list error:', error);
+        res.status(500).json({ success: false, message: 'Failed to load notifications.' });
+    }
+});
+
+app.post('/api/member/notifications/:id/read', requireMemberAPI, async (req, res) => {
+    const notificationId = Number(req.params.id);
+    if (!Number.isSafeInteger(notificationId) || notificationId < 1) {
+        return res.status(400).json({ success: false, message: 'Invalid notification ID.' });
+    }
+    try {
+        const result = await pool.query(
+            'UPDATE notification_recipients SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP) WHERE notification_id = $1 AND member_id = $2 RETURNING notification_id',
+            [notificationId, req.session.memberId]
+        );
+        if (!result.rowCount) return res.status(404).json({ success: false, message: 'Notification not found.' });
+        res.json({ success: true });
+    } catch (error) {
+        console.error('Mark notification read error:', error);
+        res.status(500).json({ success: false, message: 'Could not mark notification as read.' });
+    }
+});
+
+app.post('/api/member/notifications/read-all', requireMemberAPI, async (req, res) => {
+    try {
+        const result = await pool.query(
+            'UPDATE notification_recipients SET read_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND read_at IS NULL',
+            [req.session.memberId]
+        );
+        res.json({ success: true, updated: result.rowCount });
+    } catch (error) {
+        console.error('Mark all notifications read error:', error);
+        res.status(500).json({ success: false, message: 'Could not mark notifications as read.' });
+    }
+});
+
 // Attendance history for the currently authenticated member only.
 app.get('/api/attendance/me', requireMemberAPI, async (req, res) => {
     try {
@@ -320,7 +376,7 @@ app.post('/api/member/profile-correction', requireMemberAPI, [
     }
 });
 
-app.post('/api/admin/attendance/:id/correction', requireAdminAPI, [
+app.post('/api/admin/attendance/:id/correction', sensitiveAdminLimiter, requireAdminAPI, [
     body('reason').trim().isLength({ min: 5, max: 500 }).withMessage('Enter a correction reason between 5 and 500 characters.')
 ], checkValidation, async (req, res) => {
     const attendanceId = Number(req.params.id);
@@ -349,8 +405,8 @@ app.post('/api/admin/attendance/:id/correction', requireAdminAPI, [
         await client.query('SELECT pg_advisory_xact_lock($1, $2)', [removed.event_id, removed.member_id]);
         await client.query('DELETE FROM attendance WHERE id = $1', [attendanceId]);
         await client.query(
-            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
-            ['ATTENDANCE_CORRECTED', `Removed attendance record ${attendanceId} for ${removed.full_name} from ${removed.event_type} (event ${removed.event_id}); reason: ${req.body.reason}`]
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            ['ATTENDANCE_CORRECTED', `Removed attendance record ${attendanceId} for ${removed.full_name} from ${removed.event_type} (event ${removed.event_id}); reason: ${req.body.reason}; actor admin ${req.session.adminId}`, req.session.adminId]
         );
         await client.query('COMMIT');
 
@@ -364,7 +420,7 @@ app.post('/api/admin/attendance/:id/correction', requireAdminAPI, [
     }
 });
 
-app.post('/api/members', requireAdminAPI, [
+app.post('/api/members', sensitiveAdminLimiter, requireAdminAPI, [
     body('full_name').trim().escape().notEmpty().withMessage('Full name is required.'),
     body('email').trim().isEmail().withMessage('Valid email is required.'),
     body('password').matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
@@ -383,7 +439,7 @@ app.post('/api/members', requireAdminAPI, [
 });
 
 // STRICT DAY VALIDATION FOR EVENTS
-app.post('/api/events', requireAdminAPI, [
+app.post('/api/events', sensitiveAdminLimiter, requireAdminAPI, [
     body('event_type').trim().escape().notEmpty()
 ], checkValidation, async (req, res) => {
     try {
@@ -407,7 +463,7 @@ app.post('/api/events', requireAdminAPI, [
 });
 
 // END ATTENDANCE TOGGLE
-app.post('/api/events/:id/end', requireAdminAPI, async (req, res) => {
+app.post('/api/events/:id/end', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
     try {
         const { id } = req.params;
         await pool.query("UPDATE events SET status = 'Closed' WHERE id = $1", [id]);
@@ -552,7 +608,7 @@ app.get('/api/admin/stats', requireAdminAPI, async (req, res) => {
         const period = req.query.period === 'monthly' ? 'month' : 'week';
         const lookback = period === 'month' ? '12 months' : '8 weeks';
         const [memberCount, activeService, trends, recentServices, goalResult] = await Promise.all([
-            pool.query('SELECT COUNT(*)::int AS total FROM members'),
+            pool.query('SELECT COUNT(*)::int AS total FROM members WHERE is_active = TRUE'),
             pool.query(`
                 SELECT e.id, e.event_type, e.event_date, COUNT(a.id)::int AS check_ins
                 FROM events e
@@ -649,9 +705,90 @@ app.get('/api/admin/active-service', requireAdminAPI, async (req, res) => {
 
 app.get('/api/members', requireAdminAPI, async (req, res) => {
     try {
-        const allMembers = await pool.query('SELECT id, full_name, email FROM members ORDER BY full_name ASC');
+        const hasPaging = req.query.page !== undefined || req.query.limit !== undefined || req.query.search !== undefined || req.query.status !== undefined;
+        const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120) : '';
+        if (req.query.status !== undefined && !['active', 'disabled', 'all'].includes(req.query.status)) {
+            return res.status(400).json({ success: false, message: 'Choose active, disabled, or all member statuses.' });
+        }
+        const status = ['active', 'disabled', 'all'].includes(req.query.status) ? req.query.status : 'all';
+        if (hasPaging) {
+            const page = Number(req.query.page || 1);
+            const limit = Number(req.query.limit || 25);
+            if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+                return res.status(400).json({ success: false, message: 'Choose a valid member page and page size.' });
+            }
+            const active = status === 'all' ? null : status === 'active';
+            const values = [`%${search}%`, active, limit, (page - 1) * limit];
+            const [members, count] = await Promise.all([
+                pool.query(`
+                    SELECT id, full_name, email, is_active FROM members
+                    WHERE ($1::text = '%%' OR full_name ILIKE $1 OR email ILIKE $1)
+                      AND ($2::boolean IS NULL OR is_active = $2)
+                    ORDER BY full_name ASC, id ASC LIMIT $3 OFFSET $4
+                `, values),
+                pool.query(`
+                    SELECT COUNT(*)::int AS total FROM members
+                    WHERE ($1::text = '%%' OR full_name ILIKE $1 OR email ILIKE $1)
+                      AND ($2::boolean IS NULL OR is_active = $2)
+                `, values.slice(0, 2))
+            ]);
+            return res.json({ success: true, members: members.rows, pagination: { page, limit, total: count.rows[0].total, pages: Math.ceil(count.rows[0].total / limit) } });
+        }
+        const allMembers = await pool.query('SELECT id, full_name, email, is_active FROM members ORDER BY full_name ASC');
         res.json({ success: true, members: allMembers.rows });
     } catch (err) { res.status(500).json({ success: false }); }
+});
+
+app.get('/api/admin/members/export.csv', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
+    try {
+        const result = await pool.query('SELECT id, full_name, email, is_active, created_at FROM members ORDER BY full_name, id');
+        const csvValue = value => {
+            let text = String(value ?? '');
+            if (/^[\s]*[=+\-@]/.test(text)) text = `'${text}`;
+            return `"${text.replace(/"/g, '""')}"`;
+        };
+        const lines = [
+            ['ID', 'Full Name', 'Email', 'Status', 'Created At'].map(csvValue).join(','),
+            ...result.rows.map(member => [member.id, member.full_name, member.email, member.is_active ? 'Active' : 'Disabled', member.created_at.toISOString()].map(csvValue).join(','))
+        ];
+        await pool.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            ['MEMBER_CSV_EXPORT', `Exported ${result.rowCount} member records`, req.session.adminId]
+        );
+        res.type('text/csv').setHeader('Content-Disposition', 'attachment; filename="members.csv"').send(lines.join('\r\n'));
+    } catch (error) {
+        console.error('Member CSV export error:', error);
+        res.status(500).json({ success: false, message: 'Failed to export members.' });
+    }
+});
+
+app.patch('/api/admin/members/:id/status', sensitiveAdminLimiter, requireAdminAPI, [
+    param('id').isInt({ min: 1 }),
+    body('is_active').isBoolean()
+], checkValidation, async (req, res) => {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const result = await client.query(
+            'UPDATE members SET is_active = $1 WHERE id = $2 RETURNING id, full_name, email, is_active',
+            [req.body.is_active, req.params.id]
+        );
+        if (!result.rowCount) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, message: 'Member not found.' });
+        }
+        if (!req.body.is_active) await client.query("DELETE FROM session WHERE sess->>'memberId' = $1", [String(req.params.id)]);
+        await client.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            ['MEMBER_STATUS_CHANGED', `${result.rows[0].email}: active=${result.rows[0].is_active}`, req.session.adminId]
+        );
+        await client.query('COMMIT');
+        res.json({ success: true, member: result.rows[0] });
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.error('Member status update error:', error);
+        res.status(500).json({ success: false, message: 'Could not update member status.' });
+    } finally { client.release(); }
 });
 
 app.get('/api/admin/members/:id', requireAdminAPI, async (req, res) => {
@@ -746,7 +883,7 @@ app.post('/api/attendance', requireMemberAPI, [body('token').trim().notEmpty()],
     }
 });
 
-app.post('/api/admin/attendance/manual', requireAdminAPI, [
+app.post('/api/admin/attendance/manual', sensitiveAdminLimiter, requireAdminAPI, [
     body('member_id').isInt({ min: 1 }).withMessage('Select a valid member.')
 ], checkValidation, async (req, res) => {
     try {
@@ -756,10 +893,10 @@ app.post('/api/admin/attendance/manual', requireAdminAPI, [
         }
 
         const memberId = Number(req.body.member_id);
-        const member = await pool.query('SELECT id, full_name FROM members WHERE id = $1', [memberId]);
-        if (member.rows.length === 0) return res.status(404).json({ success: false, message: 'Member not found.' });
+        const member = await pool.query('SELECT id, full_name FROM members WHERE id = $1 AND is_active = TRUE', [memberId]);
+        if (member.rows.length === 0) return res.status(404).json({ success: false, message: 'Active member not found.' });
 
-                await attendanceService.record(Number(activeEvent.rows[0].id), memberId);
+        await attendanceService.record(Number(activeEvent.rows[0].id), memberId, { method: 'manual', actorAdminId: req.session.adminId });
         logAudit('MANUAL_CHECK_IN', `Admin checked in ${member.rows[0].full_name} for event ${activeEvent.rows[0].id}`);
         res.json({ success: true, message: `${member.rows[0].full_name} checked in.` });
     } catch (err) {
@@ -782,7 +919,7 @@ app.post('/api/followup', requireAdminAPI, async (req, res) => {
     try {
         // Query absentees, pulling their email instead of phone number
         const absenteeQuery = await pool.query(
-            `SELECT full_name, email FROM members WHERE id NOT IN (SELECT member_id FROM attendance WHERE event_id = $1)`, 
+            `SELECT full_name, email FROM members WHERE is_active = TRUE AND id NOT IN (SELECT member_id FROM attendance WHERE event_id = $1)`,
             [req.body.event_id]
         );
         
@@ -894,6 +1031,7 @@ app.post('/api/reset-password', [
         }
         const hashedPassword = await bcrypt.hash(new_password, 12);
         await client.query('UPDATE members SET password = $1 WHERE id = $2', [hashedPassword, tokenResult.rows[0].member_id]);
+        await client.query("DELETE FROM session WHERE sess->>'memberId' = $1", [String(tokenResult.rows[0].member_id)]);
         await client.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND used_at IS NULL', [tokenResult.rows[0].member_id]);
         await client.query('COMMIT');
         
@@ -908,7 +1046,7 @@ app.post('/api/reset-password', [
 });
 
 // USHER QR SCAN ATTENDANCE ROUTE
-app.post('/api/attendance/scan', requireAdminAPI, async (req, res) => {
+app.post('/api/attendance/scan', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
     try {
         const { qr_data, event_id } = req.body; // Member QR contains the member email or identifier.
         const activeEvent = event_id
@@ -919,11 +1057,11 @@ app.post('/api/attendance/scan', requireAdminAPI, async (req, res) => {
         }
         const eventId = activeEvent.rows[0].id;
 
-        const member = await pool.query('SELECT id, full_name FROM members WHERE email = $1', [qr_data]);
+        const member = await pool.query('SELECT id, full_name FROM members WHERE email = $1 AND is_active = TRUE', [qr_data]);
         if (member.rows.length === 0) {
             return res.status(404).json({ success: false, message: "Member not found in database." });
         }
-                await attendanceService.record(Number(eventId), Number(member.rows[0].id));
+        await attendanceService.record(Number(eventId), Number(member.rows[0].id), { method: 'admin_qr', actorAdminId: req.session.adminId });
         
         logAudit('QR_CHECK_IN', `Checked in member: ${member.rows[0].full_name}`);
         res.json({ success: true, member_name: member.rows[0].full_name, message: "Successfully checked in!" });
@@ -949,7 +1087,8 @@ app.get('/api/attendance/absentees', requireAdminAPI, async (req, res) => {
         const absenteesQuery = `
             SELECT id, full_name, email 
             FROM members 
-            WHERE id NOT IN (
+            WHERE is_active = TRUE
+              AND id NOT IN (
                 SELECT member_id 
                 FROM attendance 
                 WHERE event_id = $1
@@ -994,7 +1133,7 @@ app.get('/api/attendance/absentees', requireAdminAPI, async (req, res) => {
     }
 });
 
-app.post('/api/followup/contact', requireAdminAPI, [
+app.post('/api/followup/contact', sensitiveAdminLimiter, requireAdminAPI, [
     body('event_id').isInt({ min: 1 }),
     body('member_id').isInt({ min: 1 }),
     body('outcome').isIn(['contacted', 'no_response', 'follow_up_needed', 'resolved']),
@@ -1008,6 +1147,7 @@ app.post('/api/followup/contact', requireAdminAPI, [
             SELECT m.id, m.full_name
             FROM members m
             WHERE m.id = $1
+              AND m.is_active = TRUE
               AND EXISTS (SELECT 1 FROM events WHERE id = $2)
               AND NOT EXISTS (
                   SELECT 1 FROM attendance a WHERE a.event_id = $2 AND a.member_id = m.id

@@ -1,6 +1,6 @@
 function createAttendanceService(pool) {
     return {
-        async record(eventId, memberId) {
+        async record(eventId, memberId, { method = 'member', actorAdminId = null } = {}) {
             let client;
             try {
                 client = await pool.connect();
@@ -22,8 +22,8 @@ function createAttendanceService(pool) {
                     throw error;
                 }
                 const result = await client.query(
-                    'INSERT INTO attendance (event_id, member_id, check_in_time) VALUES ($1, $2, CURRENT_TIMESTAMP) RETURNING id, check_in_time',
-                    [eventId, memberId]
+                    'INSERT INTO attendance (event_id, member_id, check_in_time, method, manual_actor_id) VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4) RETURNING id, check_in_time',
+                    [eventId, memberId, method, actorAdminId]
                 );
                 await client.query('COMMIT');
                 return result.rows[0];

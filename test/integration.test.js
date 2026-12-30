@@ -88,7 +88,9 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
             ...process.env,
             DB_NAME: process.env.TEST_DB_NAME,
             NODE_ENV: 'test',
+            TEST_SESSION_STORE: 'postgres',
             PORT: String(port),
+            OWNER_EMAIL: process.env.ADMIN_EMAIL,
             SEED_MEMBER_NAME: 'Integration Seed Member',
             SEED_MEMBER_EMAIL: `seed-${Date.now()}@example.test`,
             SEED_MEMBER_PASSWORD: testMemberPassword,
@@ -119,6 +121,8 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
 
         const adminLogin = await admin.json('/api/admin-login', { email: process.env.ADMIN_EMAIL, password: adminPassword });
         assert.equal(adminLogin.status, 200);
+        const adminIdentity = await admin.request('/api/admin/session');
+        assert.equal((await adminIdentity.json()).admin.is_owner, true);
 
         const email = `member-${Date.now()}@example.test`;
         const registration = await member.json('/api/register', { full_name: 'Integration Member', email, password: testMemberPassword });
@@ -126,7 +130,8 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         const memberLogin = await member.json('/api/member-login', { email, password: testMemberPassword });
         assert.equal(memberLogin.status, 200);
 
-        const second = await admin.json('/api/members', { full_name: 'Manual Check-In Member', email: `manual-${Date.now()}@example.test`, password: testMemberPassword });
+        const secondEmail = `manual-${Date.now()}@example.test`;
+        const second = await admin.json('/api/members', { full_name: 'Manual Check-In Member', email: secondEmail, password: testMemberPassword });
         assert.equal(second.status, 200);
         const secondBody = await second.json();
         secondMemberId = secondBody.member?.id || secondBody.id;
@@ -160,6 +165,59 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         const active = await admin.request('/api/admin/active-service');
         assert.equal(active.status, 200);
         assert.equal((await active.json()).check_ins, 2);
+        const rosterResponse = await admin.request('/api/admin/active-service/checkins');
+        const roster = await rosterResponse.json();
+        assert.equal(rosterResponse.status, 200);
+        assert.equal(roster.total, 2);
+        assert.ok(roster.checkins.some(record => record.method === 'manual' && record.manual_actor_email));
+
+        const absenteeLogin = client();
+        const savedAbsentee = await db.query('SELECT email FROM members WHERE id = $1', [absenteeMemberId]);
+        const absenteeAuth = await absenteeLogin.json('/api/member-login', { email: savedAbsentee.rows[0].email, password: testMemberPassword });
+        assert.equal(absenteeAuth.status, 200);
+        const audiencePreview = await admin.request(`/api/admin/notifications/audience-count?audience=event_absent&event_id=${eventId}`);
+        assert.ok((await audiencePreview.json()).count > 0);
+        const notification = await admin.json('/api/admin/notifications', {
+            title: 'Integration notice',
+            body: 'A test notice for absent members.',
+            audience: 'event_absent',
+            event_id: eventId
+        });
+        assert.equal(notification.status, 201);
+        const inbox = await absenteeLogin.request('/api/member/notifications');
+        const inboxBody = await inbox.json();
+        assert.equal(inbox.status, 200);
+        assert.equal(inboxBody.unread_count, 1);
+        const markRead = await absenteeLogin.json(`/api/member/notifications/${inboxBody.notifications[0].id}/read`, {});
+        assert.equal(markRead.status, 200);
+        assert.equal((await (await absenteeLogin.request('/api/member/notifications')).json()).unread_count, 0);
+
+        const undoRecord = await db.query(
+            "SELECT id FROM attendance WHERE event_id = $1 AND member_id = $2",
+            [eventId, secondMemberId]
+        );
+        const undoResponse = await admin.json(`/api/admin/attendance/${undoRecord.rows[0].id}/correction`, { reason: 'Undo duplicate check-in test' });
+        assert.equal(undoResponse.status, 200);
+        const undoAudit = await db.query(
+            "SELECT actor_admin_id FROM audit_logs WHERE action_type = 'ATTENDANCE_CORRECTED' AND details LIKE $1 ORDER BY id DESC LIMIT 1",
+            [`%attendance record ${undoRecord.rows[0].id}%`]
+        );
+        assert.equal(String(undoAudit.rows[0].actor_admin_id), String((await (await admin.request('/api/admin/session')).json()).admin.id));
+        const secondManual = await admin.json('/api/admin/attendance/manual', { member_id: secondMemberId });
+        assert.equal(secondManual.status, 200);
+        const duplicateManual = await admin.json('/api/admin/attendance/manual', { member_id: secondMemberId });
+        assert.equal(duplicateManual.status, 409);
+
+        const archivedMemberClient = client();
+        assert.equal((await archivedMemberClient.json('/api/member-login', { email: secondEmail, password: testMemberPassword })).status, 200);
+        const archived = await admin.json(`/api/admin/members/${secondMemberId}/status`, { is_active: false }, { method: 'PATCH' });
+        assert.equal(archived.status, 200);
+        assert.equal((await archivedMemberClient.request('/api/me')).status, 403);
+        const suspendedMemberLogin = await client().json('/api/member-login', { email: secondEmail, password: testMemberPassword });
+        assert.equal(suspendedMemberLogin.status, 404);
+        await admin.json(`/api/admin/members/${secondMemberId}/status`, { is_active: true }, { method: 'PATCH' });
+        const memberAccessToAdmin = await member.request('/api/admin/notifications');
+        assert.equal(memberAccessToAdmin.status, 403);
 
         const eventExport = await admin.request(`/api/events/${eventId}/export`);
         assert.equal(eventExport.status, 200);
@@ -188,6 +246,7 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         assert.equal(validToken.status, 200);
         const reset = await member.json('/api/reset-password', { token: resetToken, new_password: 'ResetMember123!' });
         assert.equal(reset.status, 200);
+        assert.equal((await member.request('/api/me')).status, 403);
         const reusedReset = await member.json('/api/reset-password', { token: resetToken, new_password: testMemberPassword });
         assert.equal(reusedReset.status, 400);
         const oldPasswordClient = client();
@@ -210,6 +269,44 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
 
         const ended = await admin.json(`/api/events/${eventId}/end`, {}, { method: 'POST' });
         assert.equal(ended.status, 200);
+    });
+
+    test('owner approval and role restrictions are enforced and audited', async () => {
+        const owner = admin;
+        const ownerSession = await owner.request('/api/admin/session');
+        const ownerId = (await ownerSession.json()).admin.id;
+        const email = `admin-${Date.now()}@example.test`;
+        const created = await owner.json('/api/admin/accounts', { email, password: 'IntegrationAdmin123!' });
+        assert.equal(created.status, 201);
+        const createdBody = await created.json();
+        const newAdmin = client();
+        await newAdmin.request('/admin_login.html');
+        const pendingLogin = await newAdmin.json('/api/admin-login', { email, password: 'IntegrationAdmin123!' });
+        assert.equal(pendingLogin.status, 401);
+
+        const approved = await owner.json(`/api/admin/accounts/${createdBody.account.id}/status`, { is_active: true, is_approved: true }, { method: 'PATCH' });
+        assert.equal(approved.status, 200);
+        const secondaryLogin = await newAdmin.json('/api/admin-login', { email, password: 'IntegrationAdmin123!' });
+        assert.equal(secondaryLogin.status, 200);
+        const forbiddenCreate = await newAdmin.json('/api/admin/accounts', { email: `blocked-${Date.now()}@example.test`, password: 'IntegrationAdmin123!' });
+        assert.equal(forbiddenCreate.status, 403);
+
+        const selfSuspend = await owner.json(`/api/admin/accounts/${ownerId}/status`, { is_active: false }, { method: 'PATCH' });
+        assert.equal(selfSuspend.status, 409);
+        const selfRemove = await owner.request(`/api/admin/accounts/${ownerId}`, { method: 'DELETE' });
+        assert.equal(selfRemove.status, 409);
+
+        const adminId = createdBody.account.id;
+        const promotion = await owner.json(`/api/admin/accounts/${adminId}/role`, { is_owner: true }, { method: 'PATCH' });
+        assert.equal(promotion.status, 200);
+        const demotion = await owner.json(`/api/admin/accounts/${adminId}/role`, { is_owner: false }, { method: 'PATCH' });
+        assert.equal(demotion.status, 409);
+        const audit = await db.query(
+            "SELECT actor_admin_id, target_admin_id FROM audit_logs WHERE action_type = 'ADMIN_PROMOTED_OWNER' AND target_admin_id = $1",
+            [adminId]
+        );
+        assert.equal(String(audit.rows[0].actor_admin_id), String(ownerId));
+        assert.equal(String(audit.rows[0].target_admin_id), String(adminId));
     });
 
     after(async () => { if (db) await db.end(); });
