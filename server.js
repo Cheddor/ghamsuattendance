@@ -44,7 +44,10 @@ const requiredEnv = ['SESSION_SECRET', 'ADMIN_PASSWORD', 'ADMIN_EMAIL', 'QR_SECR
 const missingEnv = requiredEnv.filter(key => !process.env[key]);
 if (isProduction) {
     missingEnv.push(...['APP_DOMAIN', 'FRONTEND_URL', 'CORS_ORIGIN'].filter(key => !process.env[key]));
-    missingEnv.push(...['BREVO_API_KEY', 'EMAIL_FROM'].filter(key => !process.env[key]));
+}
+const missingEmailEnv = ['BREVO_API_KEY', 'EMAIL_FROM'].filter(key => !process.env[key]);
+if (missingEmailEnv.length) {
+    console.warn(`[WARN] Optional email settings are missing: ${missingEmailEnv.join(', ')}. Email delivery is paused.`);
 }
 if (!databaseEnvIsComplete) missingEnv.push('DATABASE_URL or DB_USER/DB_HOST/DB_NAME/DB_PASSWORD/DB_PORT');
 

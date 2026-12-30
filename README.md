@@ -11,7 +11,7 @@ The application layer, security migrations, and opt-in PostgreSQL integration su
 - Node.js 22 or newer
 - npm 10 or newer
 - PostgreSQL 14 or newer for database-backed features
-- SMTP credentials for password recovery and follow-up email
+- Optional email credentials; email delivery is currently paused
 
 ## Local setup
 
@@ -67,14 +67,11 @@ docker run --env-file .env -p 8000:8000 gspro-attendance
 
 For production, place the application behind TLS termination/reverse proxy, provide secrets through the platform secret manager, restrict database network access, set `NODE_ENV=production`, and back up PostgreSQL before applying future migrations.
 
-### Production email (Render)
+### Email delivery (paused)
 
-Render Free should use Brevo over HTTPS rather than Gmail SMTP. Create a Brevo transactional API key, verify the sender address/domain, then add these variables to the Render service (never commit them):
+Email delivery is currently paused. `BREVO_API_KEY` and `EMAIL_FROM` are optional; if either is missing, the server logs a warning and continues starting normally. Do not configure email credentials unless delivery is intentionally resumed. When enabled, production delivery uses Brevo over HTTPS with a verified sender; `EMAIL_USER` and `EMAIL_PASS` are only the local SMTP fallback.
 
-- `BREVO_API_KEY`: the Brevo API key (`xkeysib-...`).
-- `EMAIL_FROM`: a sender such as `Ghamsu Attendance <noreply@your-verified-domain.com>`.
-
-The app sends reset links to `/reset_password.html?token=...`; tokens are random, stored only as SHA-256 hashes, expire after 15 minutes, and are single-use. `EMAIL_USER` and `EMAIL_PASS` remain available only as a local SMTP fallback when `BREVO_API_KEY` is not set. After deployment, open `/forgot-password.html`, submit a registered address, use the received link, and verify that the new password logs in while the old password is rejected.
+Password reset tokens remain random, stored only as SHA-256 hashes, expire after 15 minutes, and are single-use. While delivery is paused, email-dependent password recovery and follow-up requests cannot send messages.
 
 ## Repository workflow
 
