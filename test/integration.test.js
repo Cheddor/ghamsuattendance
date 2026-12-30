@@ -80,6 +80,7 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
     let eventId;
     let secondMemberId;
     let absenteeMemberId;
+    let expiredEventId;
     let db;
 
     before(async () => {
@@ -100,6 +101,20 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         };
         execFileSync(process.execPath, [path.join('database', 'migrate.js')], { cwd: process.cwd(), env, stdio: 'inherit' });
         execFileSync(process.execPath, [path.join('database', 'seed.js')], { cwd: process.cwd(), env, stdio: 'inherit' });
+        const setupPool = new Pool({
+            host: env.DB_HOST,
+            port: env.DB_PORT,
+            database: process.env.TEST_DB_NAME,
+            user: env.DB_USER,
+            password: env.DB_PASSWORD
+        });
+        const expiredEvent = await setupPool.query(`
+            INSERT INTO events (event_type, event_date, status)
+            VALUES ('Expired Integration Service', (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Accra')::date - 1, 'Active')
+            RETURNING id
+        `);
+        expiredEventId = expiredEvent.rows[0].id;
+        await setupPool.end();
         server = spawn(process.execPath, ['server.js'], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] });
         await waitForServer(server);
         db = new Pool({
@@ -123,6 +138,21 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         assert.equal(adminLogin.status, 200);
         const adminIdentity = await admin.request('/api/admin/session');
         assert.equal((await adminIdentity.json()).admin.is_owner, true);
+        const expiredEventState = await db.query('SELECT status, end_reason FROM events WHERE id = $1', [expiredEventId]);
+        assert.equal(expiredEventState.rows[0].status, 'Closed');
+        assert.equal(expiredEventState.rows[0].end_reason, 'automatic');
+        const expiredNoticeResponse = await admin.request('/api/admin/notifications/inbox');
+        const expiredNotices = await expiredNoticeResponse.json();
+        const expiredNotice = expiredNotices.notifications.find(item => String(item.event_id) === String(expiredEventId));
+        assert.ok(expiredNotice);
+        assert.match(expiredNotice.body, /Expired Integration Service/);
+        const expiredExport = await admin.request(`/api/events/${expiredEventId}/export`);
+        assert.equal(expiredExport.status, 200);
+        assert.match(expiredExport.headers.get('content-disposition') || '', /Expired_Integration_Service/);
+        const trialEvent = await db.query(
+            "SELECT event_date FROM events WHERE event_type = 'Trial Test Service' AND event_date = DATE '2026-12-30'"
+        );
+        assert.equal(trialEvent.rowCount, 1);
 
         const email = `member-${Date.now()}@example.test`;
         const registration = await member.json('/api/register', { full_name: 'Integration Member', email, password: testMemberPassword });
@@ -154,6 +184,11 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         assert.ok(tokenData.url);
         assert.ok(tokenData.qr_image);
         const token = new URL(tokenData.url).searchParams.get('token');
+        const generatedQrResponse = await admin.request(`/api/qr-generate/${eventId}`);
+        const generatedQr = await generatedQrResponse.json();
+        assert.equal(generatedQrResponse.status, 200);
+        assert.equal(generatedQr.token.split('.')[0], String(eventId));
+        if (generatedQr.token.split('.')[1] === token.split('.')[1]) assert.equal(generatedQr.qrImage, tokenData.qr_image);
 
         const checkIn = await member.json('/api/attendance/self-checkin', { token });
         assert.equal(checkIn.status, 200);
@@ -269,6 +304,13 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
 
         const ended = await admin.json(`/api/events/${eventId}/end`, {}, { method: 'POST' });
         assert.equal(ended.status, 200);
+        const endedNoticeResponse = await admin.request('/api/admin/notifications/inbox');
+        const endedNotices = await endedNoticeResponse.json();
+        assert.ok(endedNotices.notifications.some(item => String(item.event_id) === String(eventId)));
+        const ownerAuditResponse = await admin.request('/api/admin/owner/audit-logs?limit=100');
+        const ownerAudit = await ownerAuditResponse.json();
+        assert.equal(ownerAuditResponse.status, 200);
+        assert.ok(ownerAudit.logs.some(log => log.action_type === 'EVENT_ENDED' && log.actor_email));
     });
 
     test('owner approval and role restrictions are enforced and audited', async () => {

@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/smoke.test.js test/integration.test.js",
+    "test": "node --test test/smoke.test.js test/service-qr.test.js test/integration.test.js",
     "test:integration": "node scripts/run-integration.js",
     "test:e2e": "playwright test",
     "check": "node scripts/quality.js",

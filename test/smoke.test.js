@@ -78,6 +78,35 @@ test('member dashboard has no attendance-link input', () => {
   assert.match(dashboard, /notificationsToggle/);
 });
 
+test('main pages use the GHAMSU UPSA LOCAL brand consistently', () => {
+  const publicDir = path.join(process.cwd(), 'public');
+  const pages = [
+    'index.html', 'admin_login.html', 'admin.html', 'admin_management.html',
+    'member_login.html', 'register.html', 'member_dashboard.html', 'sign-in.html',
+    'forgot-password.html', 'reset-password.html', 'projector.html'
+  ];
+  for (const page of pages) {
+    const html = fs.readFileSync(path.join(publicDir, page), 'utf8');
+    assert.match(html, /GHAMSU UPSA LOCAL/, page);
+  }
+});
+
+test('admin notification submission safely captures and resets its form', () => {
+  const dashboard = fs.readFileSync(path.join(process.cwd(), 'public', 'admin.html'), 'utf8');
+  assert.match(dashboard, /const form = event\.currentTarget/);
+  assert.match(dashboard, /if \(typeof form\.reset === 'function'\) form\.reset\(\)/);
+  assert.match(dashboard, /finally \{\s*if \(sendButton\) sendButton\.disabled = false;/);
+  assert.doesNotMatch(dashboard, /event\.currentTarget\.reset\(\)/);
+});
+
+test('migration seeds the dated trial service and admin export notifications', () => {
+  const migration = fs.readFileSync(path.join(process.cwd(), 'database', 'migrations', '004_service_exports_and_admin_notifications.sql'), 'utf8');
+  assert.match(migration, /Trial Test Service/);
+  assert.match(migration, /2026-12-30/);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS admin_notifications/);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS admin_notification_recipients/);
+});
+
 test('reports database health without exposing credentials', async () => {
   const response = await fetch(`${baseUrl}/health`);
   assert.ok([200, 503].includes(response.status));

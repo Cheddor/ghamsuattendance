@@ -5,9 +5,13 @@ function createAdminRepository(pool) {
             const filter = action ? 'WHERE action_type = $3' : '';
             if (action) values.push(action);
             const result = await pool.query(
-                `SELECT id, action_type, details, actor_admin_id, target_admin_id, created_at
-                 FROM audit_logs ${filter}
-                 ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`,
+                `SELECT l.id, l.action_type, l.details, l.actor_admin_id, l.target_admin_id, l.created_at,
+                        actor.email AS actor_email, target.email AS target_email
+                 FROM audit_logs l
+                 LEFT JOIN admins actor ON actor.id = l.actor_admin_id
+                 LEFT JOIN admins target ON target.id = l.target_admin_id
+                 ${filter ? filter.replace('action_type', 'l.action_type') : ''}
+                 ORDER BY l.created_at DESC, l.id DESC LIMIT $1 OFFSET $2`,
                 values
             );
             return result.rows;

@@ -11,7 +11,6 @@ const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const { body, param, validationResult } = require('express-validator');
-const jwt = require('jsonwebtoken');
 const pool = require('./config/db');
 const csrfProtection = require('./middleware/csrf');
 const { requireAdminAPI, requireMemberAPI, requireAdminPage, requireMemberPage } = require('./middleware/auth');
@@ -22,6 +21,7 @@ const { reportError } = require('./services/error-monitoring');
 const { createAdminRouter } = require('./routes/admin');
 const metrics = require('./services/metrics');
 const { createAttendanceService } = require('./services/attendance-service');
+const { createServiceQrToken, verifyServiceQrToken } = require('./services/service-qr');
 
 function inlineScriptHashes() {
     const publicDir = path.join(__dirname, 'public');
@@ -75,12 +75,149 @@ app.use(requestLogging);
 // =========================================================================
 // 2. DATABASE CONNECTION & AUDIT LOGGING
 // =========================================================================
-async function logAudit(action, details) {
+async function logAudit(action, details, actorAdminId = null, targetAdminId = null) {
     try {
-        await pool.query('INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)', [action, details]);
+        await pool.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id, target_admin_id) VALUES ($1, $2, $3, $4)',
+            [action, details, actorAdminId, targetAdminId]
+        );
         console.log(`\x1b[33m[AUDIT]\x1b[0m ${action}: ${details}`);
     } catch (err) {
         console.error("Failed to write to audit log.", err);
+    }
+}
+
+function getAccraDate() {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Accra',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+}
+
+async function createExportReadyNotification(client, event) {
+    const inserted = await client.query(`
+        INSERT INTO admin_notifications (event_id, title, body)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (event_id) DO NOTHING
+        RETURNING id
+    `, [
+        event.id,
+        'Attendance Excel sheet available',
+        `The Excel attendance sheet for ${event.event_type} on ${event.event_date} is ready to download.`
+    ]);
+    if (!inserted.rowCount) return;
+
+    const admins = await client.query(
+        'SELECT id FROM admins WHERE is_active = TRUE AND is_approved = TRUE ORDER BY id'
+    );
+    for (const admin of admins.rows) {
+        await client.query(
+            'INSERT INTO admin_notification_recipients (notification_id, admin_id) VALUES ($1, $2)',
+            [inserted.rows[0].id, admin.id]
+        );
+    }
+}
+
+async function closeEventAttendance(eventId, { actorAdminId = null, reason = 'manual', automatic = false } = {}) {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const closed = await client.query(`
+            UPDATE events
+            SET status = 'Closed', ended_at = COALESCE(ended_at, CURRENT_TIMESTAMP), end_reason = $2
+            WHERE id = $1 AND status = 'Active'
+            RETURNING id, event_type, event_date
+        `, [eventId, reason]);
+
+        if (!closed.rowCount) {
+            const existing = await client.query('SELECT id, event_type, event_date, status FROM events WHERE id = $1', [eventId]);
+            if (!existing.rowCount) {
+                await client.query('ROLLBACK');
+                return null;
+            }
+            await client.query('COMMIT');
+            return { event: existing.rows[0], closed: false };
+        }
+
+        const event = closed.rows[0];
+        const action = automatic ? 'EVENT_AUTO_ENDED' : 'EVENT_ENDED';
+        const details = `${event.event_type} (${event.event_date}; event ID ${event.id}) ended; reason=${reason}`;
+        await client.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            [action, details, actorAdminId]
+        );
+        await createExportReadyNotification(client, event);
+        await client.query('COMMIT');
+        return { event, closed: true };
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+let lastExpirationCheckDate = null;
+let expirationCheckPromise = null;
+async function closeExpiredServices() {
+    const today = getAccraDate();
+    if (lastExpirationCheckDate === today) return;
+    if (expirationCheckPromise) return expirationCheckPromise;
+
+    expirationCheckPromise = (async () => {
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            if (today === '2026-12-30') {
+                const trial = await client.query(`
+                    UPDATE events
+                    SET status = 'Active'
+                    WHERE event_type = 'Trial Test Service'
+                      AND event_date = DATE '2026-12-30'
+                      AND status = 'Closed'
+                      AND ended_at IS NULL
+                      AND end_reason IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM events WHERE status = 'Active')
+                    RETURNING id
+                `);
+                if (trial.rowCount) {
+                    await client.query(
+                        'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
+                        ['TRIAL_TEST_SERVICE_OPENED', `Trial Test Service (event ID ${trial.rows[0].id}) opened for 2026-12-30 in Africa/Accra`]
+                    );
+                }
+            }
+            const expired = await client.query(`
+                UPDATE events
+                SET status = 'Closed', ended_at = COALESCE(ended_at, CURRENT_TIMESTAMP), end_reason = 'automatic'
+                WHERE status = 'Active' AND event_date < $1::date
+                RETURNING id, event_type, event_date
+            `, [today]);
+            for (const event of expired.rows) {
+                await client.query(
+                    'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
+                    ['EVENT_AUTO_ENDED', `${event.event_type} (${event.event_date}; event ID ${event.id}) ended; reason=service day expired`]
+                );
+                await createExportReadyNotification(client, event);
+            }
+            await client.query('COMMIT');
+            lastExpirationCheckDate = today;
+        } catch (error) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw error;
+        } finally {
+            client.release();
+        }
+    })();
+
+    try {
+        await expirationCheckPromise;
+    } finally {
+        expirationCheckPromise = null;
     }
 }
 
@@ -160,6 +297,14 @@ app.use(session({
     }
 }));
 app.use(csrfProtection);
+app.use('/api', async (req, res, next) => {
+    try {
+        await closeExpiredServices();
+        next();
+    } catch (error) {
+        next(error);
+    }
+});
 // Administrative reporting and account-management routes live in a dedicated
 // router/repository boundary. The legacy attendance routes remain compatible
 // while they are migrated into the same structure incrementally.
@@ -219,7 +364,7 @@ app.post('/api/admin-login', adminAuthLimiter, async (req, res) => {
             return res.status(401).json({ success: false, message: 'Invalid credentials.' });
         }
         await regenerateSession(req, { isAdmin: true, adminId: result.rows[0].id, isOwner: result.rows[0].is_owner });
-        logAudit('ADMIN_LOGIN', `Admin authenticated from IP: ${req.ip}`);
+        logAudit('ADMIN_LOGIN', `Admin authenticated from IP: ${req.ip}`, result.rows[0].id);
         res.json({ success: true });
     } catch (error) {
         console.error('Admin login error:', error);
@@ -273,7 +418,7 @@ app.post('/api/register', [
 });
 
 app.post('/api/logout', (req, res) => {
-    if (req.session.isAdmin) logAudit('ADMIN_LOGOUT', 'Admin logged out manually.');
+    if (req.session.isAdmin) logAudit('ADMIN_LOGOUT', 'Admin logged out manually.', req.session.adminId);
     req.session.destroy();
     res.clearCookie('ghamsu_sid');
     res.json({ success: true });
@@ -433,7 +578,7 @@ app.post('/api/members', sensitiveAdminLimiter, requireAdminAPI, [
         const { full_name, email, password } = req.body;
         const hashedPassword = await bcrypt.hash(password, 10);
         await pool.query('INSERT INTO members (full_name, email, password) VALUES ($1, $2, $3)', [full_name, email, hashedPassword]);
-        logAudit('MEMBER_REGISTERED', `Registered new member: ${full_name} (${email})`);
+        logAudit('MEMBER_REGISTERED', `Registered new member: ${full_name} (${email})`, req.session.adminId);
         res.json({ success: true, message: "Member registered successfully!" });
     } catch (err) {
         if (err.code === '23505') return res.status(400).json({ success: false, message: "Email already registered." });
@@ -441,13 +586,14 @@ app.post('/api/members', sensitiveAdminLimiter, requireAdminAPI, [
     }
 });
 
-// STRICT DAY VALIDATION FOR EVENTS
+// Service days are evaluated in Accra time, independently of the host timezone.
 app.post('/api/events', sensitiveAdminLimiter, requireAdminAPI, [
     body('event_type').trim().escape().notEmpty()
 ], checkValidation, async (req, res) => {
     try {
         const { event_type } = req.body;
-        const today = new Date().getDay(); // 0 = Sunday, 1 = Monday, 2 = Tuesday
+        const today = getAccraDate();
+        const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
         
         const strictDays = {
             'Sunday Service': 0,
@@ -455,12 +601,18 @@ app.post('/api/events', sensitiveAdminLimiter, requireAdminAPI, [
             'Tuesday Service': 2
         };
 
-        if (strictDays[event_type] !== undefined && strictDays[event_type] !== today) {
+        if (strictDays[event_type] !== undefined && strictDays[event_type] !== weekday) {
             return res.status(400).json({ success: false, message: `Cannot start a ${event_type} today. Please check the calendar.` });
         }
+        if (event_type === 'Trial Test Service' && today !== '2026-12-30') {
+            return res.status(400).json({ success: false, message: 'Trial Test Service is only available on 2026-12-30 in Africa/Accra.' });
+        }
 
-        const newEvent = await pool.query('INSERT INTO events (event_type) VALUES ($1) RETURNING *', [event_type]);
-        logAudit('EVENT_STARTED', `Started new event: ${event_type} (ID: ${newEvent.rows[0].id})`);
+        const newEvent = await pool.query(
+            'INSERT INTO events (event_type, event_date) VALUES ($1, $2::date) RETURNING *',
+            [event_type, today]
+        );
+        logAudit('EVENT_STARTED', `Started new event: ${event_type} (ID: ${newEvent.rows[0].id})`, req.session.adminId);
         res.json({ success: true, message: "Event started!", event: newEvent.rows[0] });
     } catch (err) { res.status(500).json({ success: false, message: "Failed to start event." }); }
 });
@@ -468,27 +620,30 @@ app.post('/api/events', sensitiveAdminLimiter, requireAdminAPI, [
 // END ATTENDANCE TOGGLE
 app.post('/api/events/:id/end', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
     try {
-        const { id } = req.params;
-        await pool.query("UPDATE events SET status = 'Closed' WHERE id = $1", [id]);
-        logAudit('EVENT_ENDED', `Closed check-in for event ID: ${id}`);
-        res.json({ success: true, message: "Attendance closed. No further check-ins accepted." });
+        const result = await closeEventAttendance(Number(req.params.id), {
+            actorAdminId: req.session.adminId,
+            reason: 'manual'
+        });
+        if (!result) return res.status(404).json({ success: false, message: 'Event not found.' });
+        res.json({ success: true, message: "Attendance closed. No further check-ins accepted.", event: result.event });
     } catch (err) { res.status(500).json({ success: false }); }
 });
 
 const ExcelJS = require('exceljs');
 
 // EXPORT ATTENDANCE TO EXCEL
-app.get('/api/events/:id/export', requireAdminAPI, async (req, res) => {
+app.get('/api/events/:id/export', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
     try {
         const { id } = req.params;
 
         // 1. Fetch event details for the filename
-        const eventQuery = await pool.query('SELECT event_type, created_at FROM events WHERE id = $1', [id]);
+        const eventQuery = await pool.query('SELECT event_type, event_date FROM events WHERE id = $1', [id]);
         if (eventQuery.rows.length === 0) {
             return res.status(404).json({ success: false, message: "Event not found." });
         }
         const event = eventQuery.rows[0];
-        const eventDate = new Date(event.created_at).toISOString().split('T')[0];
+        const eventDate = String(event.event_date).slice(0, 10);
+        const safeEventType = event.event_type.replace(/[^A-Za-z0-9_-]+/g, '_');
 
         // 2. Fetch all checked-in members for this specific event
         const attendanceQuery = await pool.query(`
@@ -529,20 +684,20 @@ app.get('/api/events/:id/export', requireAdminAPI, async (req, res) => {
 
         // 6. Set Response Headers to trigger a file download
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        res.setHeader('Content-Disposition', `attachment; filename="Attendance_${event.event_type}_${eventDate}.xlsx"`);
+        res.setHeader('Content-Disposition', `attachment; filename="Attendance_${safeEventType}_${eventDate}.xlsx"`);
 
         // 7. Write the file to the response stream
         await workbook.xlsx.write(res);
         res.end();
 
-        logAudit('EXCEL_EXPORT', `Exported attendance for event ID: ${id}`);
+        logAudit('EXCEL_EXPORT', `Exported attendance for event ID: ${id} (${event.event_type}, ${eventDate})`, req.session.adminId);
     } catch (err) {
         console.error("Excel Export Error:", err);
         res.status(500).json({ success: false, message: "Failed to generate Excel report." });
     }
 });
 
-app.get('/api/admin/attendance/export', requireAdminAPI, async (req, res) => {
+app.get('/api/admin/attendance/export', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
     const eventType = typeof req.query.event_type === 'string' && req.query.event_type ? req.query.event_type : null;
     const startDate = typeof req.query.start_date === 'string' && req.query.start_date ? req.query.start_date : null;
     const endDate = typeof req.query.end_date === 'string' && req.query.end_date ? req.query.end_date : null;
@@ -592,7 +747,7 @@ app.get('/api/admin/attendance/export', requireAdminAPI, async (req, res) => {
         res.setHeader('Content-Disposition', 'attachment; filename="Attendance_Filtered.xlsx"');
         await workbook.xlsx.write(res);
         res.end();
-        logAudit('FILTERED_ATTENDANCE_EXPORT', `Exported ${records.rows.length} attendance records; type=${eventType || 'all'}, from=${startDate || 'any'}, to=${endDate || 'any'}`);
+        logAudit('FILTERED_ATTENDANCE_EXPORT', `Exported ${records.rows.length} attendance records; type=${eventType || 'all'}, from=${startDate || 'any'}, to=${endDate || 'any'}`, req.session.adminId);
     } catch (err) {
         console.error('Filtered attendance export error:', err);
         if (!res.headersSent) res.status(500).json({ success: false, message: 'Failed to generate attendance export.' });
@@ -661,8 +816,8 @@ app.post('/api/admin/attendance-goal', requireAdminAPI, [
     try {
         const goal = Number(req.body.goal);
         await pool.query(
-            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
-            ['ATTENDANCE_GOAL_SET', String(goal)]
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            ['ATTENDANCE_GOAL_SET', String(goal), req.session.adminId]
         );
         res.json({ success: true, attendanceGoal: goal });
     } catch (err) {
@@ -834,50 +989,34 @@ app.get('/api/admin/members/:id', requireAdminAPI, async (req, res) => {
     }
 });
 
-const QR_SECRET = process.env.QR_SECRET || process.env.SESSION_SECRET; 
-
-app.get('/api/qr-generate/:eventId', requireAdminAPI, async (req, res) => {
+app.get('/api/qr-generate/:eventId', sensitiveAdminLimiter, requireAdminAPI, async (req, res) => {
     try {
-        const eventId = req.params.eventId;
-        const baseUrl = req.query.baseUrl;
-        if (!baseUrl) return res.status(400).json({ success: false, message: "Missing baseUrl context." });
-
-        const timestamp = Date.now();
-        const data = `${eventId}.${timestamp}`;
-        const signature = crypto.createHmac('sha256', QR_SECRET).update(data).digest('hex');
+        const eventId = Number(req.params.eventId);
+        const event = await pool.query("SELECT id FROM events WHERE id = $1 AND status = 'Active'", [eventId]);
+        if (!event.rowCount) return res.status(404).json({ success: false, message: 'No active service found for this QR code.' });
+        const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        const token = createServiceQrToken(eventId, process.env.QR_SECRET);
+        const scanUrl = `${baseUrl}/sign-in.html?token=${encodeURIComponent(token)}`;
+        const qrImage = await QRCode.toDataURL(scanUrl, {
+            width: 440,
+            margin: 2,
+            color: { dark: '#0f172a', light: '#ffffff' }
+        });
         
-        const token = `${data}.${signature}`;
-        const scanUrl = `${baseUrl}/scan.html?token=${token}`;
-        const qrImage = await QRCode.toDataURL(scanUrl, { width: 400, margin: 2, color: { dark: '#1e3a8a', light: '#ffffff' }});
-        
-        res.json({ success: true, qrImage });
+        res.json({ success: true, qrImage, token });
     } catch (err) { res.status(500).json({ success: false, message: "Failed to generate QR Code." }); }
 });
 
 app.post('/api/attendance', requireMemberAPI, [body('token').trim().notEmpty()], checkValidation, async (req, res) => {
     try {
         const { token } = req.body; 
-        const parts = token.split('.');
-        if (parts.length !== 3) return res.status(400).json({ success: false, message: "Malformed QR Code." });
-
-        const [eventId, timestamp, signature] = parts;
-        if (!/^[1-9]\d*$/.test(eventId) || !/^\d+$/.test(timestamp) || !/^[a-f\d]{64}$/i.test(signature)) {
-            return res.status(400).json({ success: false, message: 'Malformed QR Code.' });
-        }
-        
-        const expectedSignature = crypto.createHmac('sha256', QR_SECRET).update(`${eventId}.${timestamp}`).digest('hex');
-        const receivedBytes = Buffer.from(signature, 'hex');
-        const expectedBytes = Buffer.from(expectedSignature, 'hex');
-        if (!crypto.timingSafeEqual(receivedBytes, expectedBytes)) {
-            return res.status(400).json({ success: false, message: "Fake or tampered QR Code!" });
-        }
-        if ((Date.now() - Number(timestamp)) / 1000 > 30) {
-            return res.status(400).json({ success: false, message: "QR Code expired!" });
-        }
+        const verified = verifyServiceQrToken(token, process.env.QR_SECRET);
+        if (!verified) return res.status(400).json({ success: false, message: 'Malformed or tampered QR Code.' });
+        if (verified.expired) return res.status(410).json({ success: false, message: 'QR Code expired. Scan the current service code.' });
 
         const memberId = req.session.memberId;
         const memberQuery = await pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]);
-                await attendanceService.record(Number(eventId), Number(memberId));
+        await attendanceService.record(verified.eventId, Number(memberId));
         res.json({ success: true, message: `Welcome, ${memberQuery.rows[0].full_name}! You are checked in.` });
     } catch (err) {
         if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
@@ -900,7 +1039,7 @@ app.post('/api/admin/attendance/manual', sensitiveAdminLimiter, requireAdminAPI,
         if (member.rows.length === 0) return res.status(404).json({ success: false, message: 'Active member not found.' });
 
         await attendanceService.record(Number(activeEvent.rows[0].id), memberId, { method: 'manual', actorAdminId: req.session.adminId });
-        logAudit('MANUAL_CHECK_IN', `Admin checked in ${member.rows[0].full_name} for event ${activeEvent.rows[0].id}`);
+        logAudit('MANUAL_CHECK_IN', `Admin checked in ${member.rows[0].full_name} for event ${activeEvent.rows[0].id}`, req.session.adminId);
         res.json({ success: true, message: `${member.rows[0].full_name} checked in.` });
     } catch (err) {
         if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
@@ -948,7 +1087,7 @@ app.post('/api/followup', requireAdminAPI, async (req, res) => {
             }
         }
         
-        logAudit('FOLLOW_UP_TRIGGERED', `Sent ${count} absentee emails for event ID: ${req.body.event_id}`);
+        logAudit('FOLLOW_UP_TRIGGERED', `Sent ${count} absentee emails for event ID: ${req.body.event_id}`, req.session.adminId);
         res.json({ success: true, message: `Successfully sent ${count} follow-up emails.` });
         
     } catch (err) { 
@@ -1066,7 +1205,7 @@ app.post('/api/attendance/scan', sensitiveAdminLimiter, requireAdminAPI, async (
         }
         await attendanceService.record(Number(eventId), Number(member.rows[0].id), { method: 'admin_qr', actorAdminId: req.session.adminId });
         
-        logAudit('QR_CHECK_IN', `Checked in member: ${member.rows[0].full_name}`);
+        logAudit('QR_CHECK_IN', `Checked in member: ${member.rows[0].full_name}`, req.session.adminId);
         res.json({ success: true, member_name: member.rows[0].full_name, message: "Successfully checked in!" });
     } catch (err) {
         if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
@@ -1169,8 +1308,8 @@ app.post('/api/followup/contact', sensitiveAdminLimiter, requireAdminAPI, [
             note: req.body.note || ''
         };
         const record = await pool.query(
-            'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2) RETURNING created_at',
-            ['FOLLOW_UP_CONTACT_RECORDED', JSON.stringify(details)]
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3) RETURNING created_at',
+            ['FOLLOW_UP_CONTACT_RECORDED', JSON.stringify(details), req.session.adminId]
         );
         res.json({ success: true, contact: { ...details, created_at: record.rows[0].created_at } });
     } catch (err) {
@@ -1196,11 +1335,7 @@ app.get('/api/events/active/token', requireAdminAPI, async (req, res) => {
         }
 
         const event = activeEvent.rows[0];
-        const eventToken = jwt.sign(
-            { eventId: event.id, purpose: 'member-self-checkin' },
-            process.env.QR_SECRET,
-            { expiresIn: '12h' }
-        );
+        const eventToken = createServiceQrToken(event.id, process.env.QR_SECRET);
         const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
         const signInUrl = `${baseUrl}/sign-in.html?token=${encodeURIComponent(eventToken)}`;
         const qrImage = await QRCode.toDataURL(signInUrl, {
@@ -1212,6 +1347,7 @@ app.get('/api/events/active/token', requireAdminAPI, async (req, res) => {
         res.json({
             success: true,
             event: { id: event.id, event_type: event.event_type, event_date: event.event_date },
+            token: eventToken,
             url: signInUrl,
             qr_image: qrImage
         });
@@ -1231,12 +1367,13 @@ app.post('/api/attendance/self-checkin', requireMemberAPI, [
             return res.status(500).json({ success: false, message: 'Check-in links are not configured.' });
         }
 
-        const decoded = jwt.verify(req.body.token, process.env.QR_SECRET);
-        if (decoded.purpose !== 'member-self-checkin' || !Number.isInteger(Number(decoded.eventId))) {
-            return res.status(400).json({ success: false, message: 'Invalid check-in link.' });
+        const verified = verifyServiceQrToken(req.body.token, process.env.QR_SECRET);
+        if (!verified) return res.status(400).json({ success: false, message: 'Invalid check-in link.' });
+        if (verified.expired) {
+            return res.status(410).json({ success: false, message: 'This check-in code has expired. Scan the current service code.' });
         }
 
-        const eventId = Number(decoded.eventId);
+        const eventId = verified.eventId;
         const memberId = Number(req.session.memberId);
         const [receipt, member, event] = await Promise.all([
             attendanceService.record(eventId, memberId),
@@ -1251,12 +1388,6 @@ app.post('/api/attendance/self-checkin', requireMemberAPI, [
     } catch (err) {
         if (err.code === 'ALREADY_CHECKED_IN') return res.status(409).json({ success: false, message: err.message });
         if (err.code === 'EVENT_CLOSED') return res.status(403).json({ success: false, message: err.message });
-        if (err.name === 'TokenExpiredError') {
-            return res.status(410).json({ success: false, message: 'This check-in link has expired. Please ask an usher for help.' });
-        }
-        if (err.name === 'JsonWebTokenError' || err.name === 'NotBeforeError') {
-            return res.status(400).json({ success: false, message: 'Invalid check-in link.' });
-        }
         console.error('Member self-check-in error:', err);
         res.status(500).json({ success: false, message: 'Unable to record your check-in. Please try again.' });
     }
@@ -1304,6 +1435,16 @@ const server = app.listen(PORT, () => {
         url: `http://localhost:${PORT}`,
         environment: process.env.NODE_ENV || 'development'
     });
+});
+
+const expirationCheckTimer = setInterval(() => {
+    closeExpiredServices().catch(error => {
+        logger.error('service_expiration_check_failed', { message: error.message });
+    });
+}, 15 * 60 * 1000);
+expirationCheckTimer.unref();
+closeExpiredServices().catch(error => {
+    logger.error('startup_service_expiration_check_failed', { message: error.message });
 });
 
 async function shutdown(signal) {

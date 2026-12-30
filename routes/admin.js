@@ -87,6 +87,15 @@ function createAdminRouter({ pool }) {
             res.json({ success: true, logs });
         } catch (error) { next(error); }
     });
+    router.get('/owner/audit-logs', ownerOnly, [
+        query('limit').optional().isInt({ min: 1, max: 200 }),
+        query('offset').optional().isInt({ min: 0 })
+    ], validate, async (req, res, next) => {
+        try {
+            const logs = await repository.listAuditLogs(req.query);
+            res.json({ success: true, logs });
+        } catch (error) { next(error); }
+    });
 
     router.get('/accounts', async (req, res, next) => {
         try {
@@ -302,6 +311,49 @@ function createAdminRouter({ pool }) {
                 LIMIT 100
             `);
             res.json({ success: true, notifications: result.rows });
+        } catch (error) { next(error); }
+    });
+    router.get('/notifications/inbox', async (req, res, next) => {
+        try {
+            const result = await pool.query(`
+                SELECT n.id, n.event_id, n.title, n.body, n.created_at, r.read_at,
+                       e.event_type, e.event_date
+                FROM admin_notification_recipients r
+                JOIN admin_notifications n ON n.id = r.notification_id
+                JOIN events e ON e.id = n.event_id
+                WHERE r.admin_id = $1
+                ORDER BY n.created_at DESC, n.id DESC
+                LIMIT 100
+            `, [req.session.adminId]);
+            res.json({
+                success: true,
+                unread_count: result.rows.filter(item => !item.read_at).length,
+                notifications: result.rows
+            });
+        } catch (error) { next(error); }
+    });
+    router.post('/notifications/inbox/:id/read', mutationLimiter, [
+        param('id').isInt({ min: 1 })
+    ], validate, async (req, res, next) => {
+        try {
+            const result = await pool.query(`
+                UPDATE admin_notification_recipients
+                SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
+                WHERE notification_id = $1 AND admin_id = $2
+                RETURNING notification_id
+            `, [req.params.id, req.session.adminId]);
+            if (!result.rowCount) return res.status(404).json({ success: false, message: 'Notification not found.' });
+            res.json({ success: true });
+        } catch (error) { next(error); }
+    });
+    router.post('/notifications/inbox/read-all', mutationLimiter, async (req, res, next) => {
+        try {
+            await pool.query(`
+                UPDATE admin_notification_recipients
+                SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
+                WHERE admin_id = $1 AND read_at IS NULL
+            `, [req.session.adminId]);
+            res.json({ success: true });
         } catch (error) { next(error); }
     });
     return router;
