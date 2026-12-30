@@ -3,6 +3,9 @@ const rateLimit = require('express-rate-limit');
 const bcrypt = require('bcrypt');
 const { query, param, body, validationResult } = require('express-validator');
 const { requireAdminAPI } = require('../middleware/auth');
+const { createAdminSemesterRouter } = require('./admin-semesters');
+const { createAdminFollowupRouter } = require('./admin-followup');
+const { createAdminMaintenanceRouter } = require('./admin-maintenance');
 
 function createAdminRouter({ pool }) {
     const router = express.Router();
@@ -74,6 +77,9 @@ function createAdminRouter({ pool }) {
     }
 
     router.use(requireAdminAPI);
+    router.use('/semesters', createAdminSemesterRouter({ pool }));
+    router.use('/followup', createAdminFollowupRouter({ pool }));
+    router.use('/maintenance', createAdminMaintenanceRouter({ pool }));
     router.get('/session', async (req, res, next) => {
         try {
             const result = await pool.query('SELECT id, email, is_owner FROM admins WHERE id = $1', [req.session.adminId]);
@@ -317,10 +323,12 @@ function createAdminRouter({ pool }) {
         try {
             const result = await pool.query(`
                 SELECT n.id, n.event_id, n.title, n.body, n.created_at, r.read_at,
-                       e.event_type, e.event_date
+                       e.event_type, e.event_date, n.semester_id, s.label AS semester_label,
+                       s.start_date AS semester_start_date, s.end_date AS semester_end_date
                 FROM admin_notification_recipients r
                 JOIN admin_notifications n ON n.id = r.notification_id
-                JOIN events e ON e.id = n.event_id
+                LEFT JOIN events e ON e.id = n.event_id
+                LEFT JOIN semesters s ON s.id = n.semester_id
                 WHERE r.admin_id = $1
                 ORDER BY n.created_at DESC, n.id DESC
                 LIMIT 100

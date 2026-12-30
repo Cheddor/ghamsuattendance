@@ -1,6 +1,6 @@
 # GSPro Attendance
 
-GSPro Attendance is a Node.js/Express attendance system with separate admin and member experiences, QR-based check-in, manual check-in, attendance exports, follow-up workflows, and password recovery.
+GHAMSU UPSA LOCAL Attendance is a Node.js/Express attendance system with separate admin and member experiences, QR-based check-in, manual check-in, attendance exports, semester analytics, and in-app member follow-up.
 
 ## Current project boundary
 
@@ -30,7 +30,7 @@ The server listens on `http://localhost:8000` by default. Do not use placeholder
 
 1. Install PostgreSQL and create a dedicated database, for example `attendance`.
 2. In DBeaver, create a PostgreSQL connection using the host, port, database, username, and password from `.env`.
-3. Verify the connection in DBeaver, then run `npm run db:migrate` from the project folder. This creates the tables and indexes; migrations are tracked in `schema_migrations` and are safe to run again.
+3. Verify the connection in DBeaver, then run `npm run db:migrate` from the project folder. This creates the tables and indexes; migrations are tracked in `schema_migrations` and are safe to run again. Migration `005_semesters_analytics_followup.sql` adds semesters, attendance buckets, and follow-up records; `006_followup_history_backfill.sql` imports legacy contact history.
 4. For local testing only, set `SEED_MEMBER_EMAIL` and `SEED_MEMBER_PASSWORD` in `.env`, then run `npm run db:seed`. This creates the database-backed administrator from `ADMIN_EMAIL` and `ADMIN_PASSWORD`; optionally set `OWNER_EMAIL` to select a separate Owner login (it uses `ADMIN_PASSWORD` when first seeded).
 5. Start the server and open `http://localhost:8000/health`. HTTP 200 means the database is connected; HTTP 503 means the application cannot reach PostgreSQL.
 
@@ -47,8 +47,11 @@ Do not run the seed command against production until you have deliberately chose
 - `npm run db:restore` performs a guarded custom-format restore; set `RESTORE_CONFIRM=YES` and target a disposable database only.
 - `/metrics` exposes protected request counters when `METRICS_TOKEN` is configured.
 - `/admin_management.html` provides audit logs and Owner-only admin approval, suspension, promotion, and removal controls. If `OWNER_EMAIL` is omitted, the first admin is Owner (or the configured fallback address when already present).
+- `/semesters.html` provides semester creation and Owner approval, semester overview/analytics, workbook downloads, Trial Attendance Records, and an Owner-only dry-run/apply cleanup workflow.
+- `/followup.html` provides attendance-risk queues, member timelines, in-app reminder templates, bulk contact actions, and Owner follow-up activity reporting.
+- New admin APIs are mounted under `/api/admin/semesters`, `/api/admin/followup`, and `/api/admin/maintenance/cleanup`. Starting a service requires an explicit `record_type` (`semester` or `trial`); semester services also require an active `semester_id`.
 
-The smoke tests cover application boot, public serving, and unauthenticated page protection. The integration suite covers authentication, registration, events, QR self-check-in, duplicate prevention, manual check-in, exports, follow-up contacts, password-reset validation, and event closure. It is opt-in so a normal local test run never mutates a database.
+The smoke tests cover application boot, public serving, and unauthenticated page protection. Unit tests cover the Accra semester cutoff and data-derived analytics. The integration suite covers authentication, registration, events, QR self-check-in, duplicate prevention, manual check-in, exports, follow-up contacts, password-reset validation, and event closure. It is opt-in so a normal local test run never mutates a database.
 
 Operational backup and monitoring instructions are in [deploy/PRODUCTION_CHECKLIST.md](./deploy/PRODUCTION_CHECKLIST.md). Scheduled GitHub backups require the PostgreSQL secrets listed in [.github/workflows/database-backup.yml](./.github/workflows/database-backup.yml).
 
@@ -69,9 +72,9 @@ For production, place the application behind TLS termination/reverse proxy, prov
 
 ### Email delivery (paused)
 
-Email delivery is currently paused. `BREVO_API_KEY` and `EMAIL_FROM` are optional; if either is missing, the server logs a warning and continues starting normally. Do not configure email credentials unless delivery is intentionally resumed. When enabled, production delivery uses Brevo over HTTPS with a verified sender; `EMAIL_USER` and `EMAIL_PASS` are only the local SMTP fallback.
+No external email delivery is performed. `BREVO_API_KEY` and `EMAIL_FROM` are optional; if either is missing, the server logs a warning and continues starting normally. Email credentials do not activate delivery. Absentee reminders use the in-app notifications system; password-recovery requests retain a generic response while email delivery is paused.
 
-Password reset tokens remain random, stored only as SHA-256 hashes, expire after 15 minutes, and are single-use. While delivery is paused, email-dependent password recovery and follow-up requests cannot send messages.
+Password reset tokens, when issued through a controlled reset flow, remain random, stored only as SHA-256 hashes, expire after 15 minutes, and are single-use.
 
 ## Repository workflow
 

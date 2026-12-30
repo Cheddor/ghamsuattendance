@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Semester Attendance | GHAMSU UPSA LOCAL</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js"></script>
+</head>
+<body class="min-h-screen bg-gray-50 font-sans">
+    <nav class="bg-blue-900 text-white shadow-md" aria-label="Primary navigation">
+        <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-4">
+            <a href="/admin.html" class="text-xl font-bold tracking-wider">GHAMSU UPSA LOCAL</a>
+            <div class="flex items-center gap-4">
+                <a href="/followup.html" class="text-sm font-semibold">Absentee follow-up</a>
+                <button data-action="logout" class="text-sm font-semibold hover:text-gray-300" type="button">Logout</button>
+            </div>
+        </div>
+    </nav>
+    <main class="mx-auto max-w-7xl space-y-6 px-4 py-8">
+        <header class="rounded-xl bg-white p-6 shadow-sm">
+            <p class="text-sm font-bold uppercase tracking-wide text-indigo-700">Attendance workspace</p>
+            <h1 class="mt-1 text-3xl font-black text-gray-900">Semester Attendance Portal</h1>
+            <p class="mt-2 max-w-3xl text-gray-600">Create semester outlines, review attendance analytics, download Excel workbooks, and browse Trial Attendance Records.</p>
+            <a href="/admin.html" class="mt-4 inline-block text-sm font-semibold text-indigo-700 underline">Return to Admin Dashboard</a>
+        </header>
+
+        <section class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+            <article class="rounded-xl bg-white p-6 shadow-sm">
+                <h2 class="text-xl font-bold text-gray-900">Create a semester outline</h2>
+                <p class="mt-1 text-sm text-gray-600">Admins can submit a pending outline. Only the Owner can approve it and make it active.</p>
+                <form id="semesterForm" class="mt-5 grid gap-4">
+                    <label class="text-sm font-semibold text-gray-700" for="semesterPreset">Academic semester
+                        <select id="semesterPreset" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                            <option value="">Choose an academic label…</option>
+                            <option value="2026/2027 — Semester 1">2026/2027 — Semester 1</option>
+                            <option value="2026/2027 — Semester 2">2026/2027 — Semester 2</option>
+                            <option value="2027/2028 — Semester 1">2027/2028 — Semester 1</option>
+                            <option value="2027/2028 — Semester 2">2027/2028 — Semester 2</option>
+                            <option value="custom">Custom label…</option>
+                        </select>
+                    </label>
+                    <label id="customLabelWrap" class="hidden text-sm font-semibold text-gray-700" for="customLabel">Custom semester label
+                        <input id="customLabel" maxlength="160" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                    </label>
+                    <label class="text-sm font-semibold text-gray-700" for="semesterStart">Start date
+                        <input id="semesterStart" type="date" required class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                    </label>
+                    <label class="text-sm font-semibold text-gray-700" for="semesterEnd">End date
+                        <input id="semesterEnd" type="date" required class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                    </label>
+                    <button id="createSemesterButton" type="submit" class="rounded-md bg-indigo-700 px-4 py-2 font-bold text-white hover:bg-indigo-800">Create pending semester</button>
+                    <p id="semesterFormStatus" role="status" class="text-sm text-gray-600"></p>
+                </form>
+            </article>
+            <article class="rounded-xl bg-white p-6 shadow-sm">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-xl font-bold text-gray-900">Semester records</h2>
+                        <p id="semesterListStatus" class="mt-1 text-sm text-gray-600" role="status">Loading semesters…</p>
+                    </div>
+                    <button id="refreshSemesters" type="button" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold">Refresh</button>
+                </div>
+                <div class="mt-4 overflow-x-auto">
+                    <table class="w-full min-w-[640px] text-left text-sm">
+                        <thead class="bg-gray-50 text-xs uppercase text-gray-500">
+                            <tr><th class="p-3">Semester</th><th class="p-3">Dates</th><th class="p-3">Status</th><th class="p-3">Actions</th></tr>
+                        </thead>
+                        <tbody id="semesterTable">
+                            <tr><td class="p-3 text-gray-500" colspan="4">Loading…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </article>
+        </section>
+
+        <section class="rounded-xl bg-white p-6 shadow-sm" aria-labelledby="analyticsHeading">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                    <h2 id="analyticsHeading" class="text-xl font-bold text-gray-900">Semester analytics and analyst summary</h2>
+                    <p class="mt-1 text-sm text-gray-600">Charts and the analyst-style narrative are generated from stored attendance data; no external AI or analytics service is used.</p>
+                </div>
+                <label class="text-sm font-semibold text-gray-700" for="analyticsSemester">Selected semester
+                    <select id="analyticsSemester" class="mt-1 block min-w-64 rounded-md border border-gray-300 px-3 py-2">
+                        <option value="">Select a semester</option>
+                    </select>
+                </label>
+            </div>
+            <p id="analyticsStatus" class="mt-4 text-sm text-gray-600" role="status">Choose a semester to view its analysis.</p>
+            <div id="analyticsContent" class="mt-4 hidden">
+                <div id="semesterKpis" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"></div>
+                <div class="mt-6 grid gap-6 lg:grid-cols-2">
+                    <section>
+                        <h3 class="font-bold text-gray-900">Attendance per service</h3>
+                        <div id="serviceChart" class="mt-3 space-y-3"></div>
+                    </section>
+                    <section>
+                        <h3 class="font-bold text-gray-900">Weekly attendance rate trend</h3>
+                        <div id="weeklyChart" class="mt-3 space-y-3"></div>
+                    </section>
+                </div>
+                <section class="mt-6 rounded-lg border border-indigo-100 bg-indigo-50 p-4">
+                    <h3 class="font-bold text-indigo-950">Professional analyst summary</h3>
+                    <ul id="analystHighlights" class="mt-2 list-disc space-y-1 pl-5 text-sm text-gray-800"></ul>
+                    <h4 class="mt-4 font-semibold text-gray-900">Recommendations</h4>
+                    <ul id="analystRecommendations" class="mt-2 list-disc space-y-1 pl-5 text-sm text-gray-800"></ul>
+                </section>
+                <section class="mt-6">
+                    <h3 class="font-bold text-gray-900">Top attendees</h3>
+                    <ol id="topAttendees" class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"></ol>
+                </section>
+            </div>
+        </section>
+
+        <section class="rounded-xl bg-white p-6 shadow-sm" aria-labelledby="trialHeading">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 id="trialHeading" class="text-xl font-bold text-gray-900">Trial Attendance Records</h2>
+                    <p class="mt-1 text-sm text-gray-600">Legacy unassigned services and the 30 December 2026 Trial Test Service remain in this bucket.</p>
+                </div>
+                <button id="refreshTrials" type="button" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold">Refresh trial records</button>
+            </div>
+            <div class="mt-4 overflow-x-auto">
+                <table class="w-full min-w-[560px] text-left text-sm">
+                    <thead class="bg-gray-50 text-xs uppercase text-gray-500">
+                        <tr><th class="p-3">Service</th><th class="p-3">Date</th><th class="p-3">Status</th><th class="p-3">Check-ins</th><th class="p-3">Export</th></tr>
+                    </thead>
+                    <tbody id="trialRecords"><tr><td class="p-3 text-gray-500" colspan="5">Loading trial records…</td></tr></tbody>
+                </table>
+            </div>
+        </section>
+
+        <section id="cleanupSection" class="hidden rounded-xl border border-red-200 bg-white p-6 shadow-sm" aria-labelledby="cleanupHeading">
+            <h2 id="cleanupHeading" class="text-xl font-bold text-gray-900">Test-account cleanup</h2>
+            <p class="mt-1 text-sm text-gray-700">Owner-only maintenance. Preview the exact generated test accounts first; cleanup removes only the confirmed candidates and their dependent check-ins.</p>
+            <button id="cleanupPreviewButton" type="button" class="mt-4 rounded-md border border-red-300 px-4 py-2 font-semibold text-red-800">Run dry-run preview</button>
+            <p id="cleanupStatus" class="mt-3 text-sm text-gray-700" role="status"></p>
+            <ul id="cleanupCandidates" class="mt-2 list-disc pl-5 text-sm"></ul>
+            <form id="cleanupForm" class="mt-4 hidden max-w-xl">
+                <label for="cleanupPhrase" class="block text-sm font-semibold text-gray-800">Type DELETE TEST ACCOUNTS to confirm the displayed dry-run
+                    <input id="cleanupPhrase" autocomplete="off" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2">
+                </label>
+                <button id="cleanupApplyButton" type="submit" class="mt-3 rounded-md bg-red-700 px-4 py-2 font-bold text-white">Apply confirmed cleanup</button>
+            </form>
+        </section>
+    </main>
+    <script>
+        let currentAdminIsOwner = false;
+        let cleanupPreview = null;
+        const byId = id => document.getElementById(id);
+        const safeDate = value => String(value || '').slice(0, 10);
+        const percent = value => `${(Number(value || 0) * 100).toFixed(1)}%`;
+
+        async function apiJson(url, options = {}) {
+            const response = await fetch(url, options);
+            const data = await response.json();
+            if (!response.ok || !data.success) throw new Error(data.message || 'Request failed.');
+            return data;
+        }
+
+        async function loadIdentity() {
+            const data = await apiJson('/api/admin/session');
+            currentAdminIsOwner = Boolean(data.admin.is_owner);
+            if (currentAdminIsOwner) byId('cleanupSection').classList.remove('hidden');
+        }
+
+        async function loadSemesters(selectedId) {
+            const status = byId('semesterListStatus');
+            try {
+                const data = await apiJson('/api/admin/semesters');
+                const table = byId('semesterTable');
+                const analyticsSelect = byId('analyticsSemester');
+                table.replaceChildren();
+                analyticsSelect.replaceChildren(new Option('Select a semester', ''));
+                data.semesters.forEach(semester => {
+                    const selectOption = new Option(`${semester.label} · ${semester.status}`, semester.id);
+                    analyticsSelect.add(selectOption);
+                    const row = document.createElement('tr');
+                    row.className = 'border-b';
+                    const name = document.createElement('td');
+                    name.className = 'p-3 font-semibold';
+                    name.textContent = semester.label;
+                    const dates = document.createElement('td');
+                    dates.className = 'p-3';
+                    dates.textContent = `${safeDate(semester.start_date)} – ${safeDate(semester.end_date)}`;
+                    const state = document.createElement('td');
+                    state.className = 'p-3 capitalize';
+                    state.textContent = semester.status;
+                    const actions = document.createElement('td');
+                    actions.className = 'p-3';
+                    const view = document.createElement('button');
+                    view.type = 'button';
+                    view.className = 'mr-2 rounded border border-gray-300 px-3 py-1 font-semibold';
+                    view.textContent = 'View';
+                    view.addEventListener('click', () => {
+                        analyticsSelect.value = semester.id;
+                        loadAnalytics(semester.id);
+                    });
+                    actions.appendChild(view);
+                    if (semester.status === 'pending' && currentAdminIsOwner) {
+                        const approve = document.createElement('button');
+                        approve.type = 'button';
+                        approve.className = 'mr-2 rounded bg-indigo-700 px-3 py-1 font-semibold text-white';
+                        approve.textContent = 'Approve';
+                        approve.addEventListener('click', () => approveSemester(semester.id));
+                        actions.appendChild(approve);
+                    }
+                    if (semester.status === 'active') {
+                        const end = document.createElement('button');
+                        end.type = 'button';
+                        end.className = 'mr-2 rounded bg-amber-700 px-3 py-1 font-semibold text-white';
+                        end.textContent = 'End semester';
+                        end.addEventListener('click', () => endSemester(semester.id));
+                        actions.appendChild(end);
+                    }
+                    const exportLink = document.createElement('a');
+                    exportLink.href = `/api/admin/semesters/${semester.id}/export.xlsx`;
+                    exportLink.className = 'rounded bg-green-700 px-3 py-1 font-semibold text-white';
+                    exportLink.textContent = 'Excel';
+                    actions.appendChild(exportLink);
+                    row.append(name, dates, state, actions);
+                    table.appendChild(row);
+                });
+                status.textContent = `${data.semesters.length} semester record(s). Admin-created outlines remain pending until Owner approval.`;
+                if (!data.semesters.length) {
+                    const row = document.createElement('tr');
+                    const cell = document.createElement('td');
+                    cell.colSpan = 4;
+                    cell.className = 'p-4 text-gray-500';
+                    cell.textContent = 'No semester records yet.';
+                    row.appendChild(cell);
+                    table.appendChild(row);
+                }
+                if (selectedId) analyticsSelect.value = String(selectedId);
+            } catch (error) {
+                status.textContent = error.message;
+            }
+        }
+
+        async function approveSemester(id) {
+            if (!window.confirm('Approve and activate this semester? Any currently active semester will be archived.')) return;
+            try {
+                await apiJson(`/api/admin/semesters/${id}/approve`, { method: 'POST' });
+                await loadSemesters(id);
+                await loadAnalytics(id);
+            } catch (error) {
+                byId('semesterListStatus').textContent = error.message;
+            }
+        }
+
+        async function endSemester(id) {
+            if (!window.confirm('End this active semester and make its Excel export available?')) return;
+            try {
+                await apiJson(`/api/admin/semesters/${id}/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+                await loadSemesters(id);
+                await loadAnalytics(id);
+            } catch (error) {
+                byId('semesterListStatus').textContent = error.message;
+            }
+        }
+
+        byId('semesterPreset').addEventListener('change', () => {
+            const custom = byId('semesterPreset').value === 'custom';
+            byId('customLabelWrap').classList.toggle('hidden', !custom);
+            byId('customLabel').required = custom;
+        });
+        byId('semesterForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            const button = byId('createSemesterButton');
+            const status = byId('semesterFormStatus');
+            const preset = byId('semesterPreset').value;
+            const label = preset === 'custom' ? byId('customLabel').value.trim() : preset;
+            if (!label) {
+                status.textContent = 'Choose an academic label or enter a custom label.';
+                return;
+            }
+            button.disabled = true;
+            status.textContent = 'Creating pending semester…';
+            try {
+                const data = await apiJson('/api/admin/semesters', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        label,
+                        start_date: byId('semesterStart').value,
+                        end_date: byId('semesterEnd').value
+                    })
+                });
+                status.textContent = `${data.semester.label} was created as pending.`;
+                event.currentTarget.reset();
+                byId('customLabelWrap').classList.add('hidden');
+                await loadSemesters(data.semester.id);
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        byId('analyticsSemester').addEventListener('change', event => loadAnalytics(event.currentTarget.value));
+        async function loadAnalytics(id) {
+            const status = byId('analyticsStatus');
+            const content = byId('analyticsContent');
+            if (!id) {
+                content.classList.add('hidden');
+                status.textContent = 'Choose a semester to view its analysis.';
+                return;
+            }
+            status.textContent = 'Loading semester data…';
+            try {
+                const data = await apiJson(`/api/admin/semesters/${id}/analytics`);
+                const analysis = data.analytics;
+                content.classList.remove('hidden');
+                status.textContent = `${analysis.semester.label} · ${safeDate(analysis.semester.start_date)} – ${safeDate(analysis.semester.end_date)} · ${analysis.semester.status}`;
+                const kpis = [
+                    ['Services', analysis.totals.services],
+                    ['Total check-ins', analysis.totals.attendance],
+                    ['Attendance rate', percent(analysis.totals.attendance_rate)],
+                    ['Repeat absentees', analysis.totals.repeat_absentees]
+                ];
+                byId('semesterKpis').replaceChildren(...kpis.map(([label, value]) => {
+                    const card = document.createElement('article');
+                    card.className = 'rounded-lg bg-indigo-50 p-4';
+                    const title = document.createElement('p');
+                    title.className = 'text-xs font-bold uppercase tracking-wide text-indigo-700';
+                    title.textContent = label;
+                    const number = document.createElement('p');
+                    number.className = 'mt-1 text-2xl font-black text-gray-900';
+                    number.textContent = value;
+                    card.append(title, number);
+                    return card;
+                }));
+                renderBars(byId('serviceChart'), analysis.services.map(service => ({
+                    label: `${safeDate(service.event_date)} · ${service.event_type}`,
+                    rate: Number(service.attendance_rate),
+                    count: `${service.attendance}/${service.possible}`
+                })));
+                renderBars(byId('weeklyChart'), analysis.weekly.map(week => ({
+                    label: `Week of ${week.week_start}`,
+                    rate: Number(week.attendance_rate),
+                    count: `${week.attendance}/${week.possible}`
+                })));
+                byId('analystHighlights').replaceChildren(...analysis.highlights.map(text => {
+                    const item = document.createElement('li');
+                    item.textContent = text;
+                    return item;
+                }));
+                byId('analystRecommendations').replaceChildren(...analysis.recommendations.map(text => {
+                    const item = document.createElement('li');
+                    item.textContent = text;
+                    return item;
+                }));
+                byId('topAttendees').replaceChildren(...analysis.top_members.map(member => {
+                    const item = document.createElement('li');
+                    item.className = 'rounded border border-gray-200 p-3';
+                    item.textContent = `${member.full_name} · ${member.attended}/${member.possible} · ${percent(member.attendance_rate)} · longest streak ${member.longest_streak}`;
+                    return item;
+                }));
+            } catch (error) {
+                content.classList.add('hidden');
+                status.textContent = error.message;
+            }
+        }
+
+        function renderBars(container, rows) {
+            container.replaceChildren();
+            if (!rows.length) {
+                const empty = document.createElement('p');
+                empty.className = 'text-sm text-gray-500';
+                empty.textContent = 'No attendance data is available yet.';
+                container.appendChild(empty);
+                return;
+            }
+            rows.forEach(row => {
+                const wrap = document.createElement('div');
+                const labels = document.createElement('div');
+                labels.className = 'mb-1 flex justify-between gap-3 text-sm';
+                const title = document.createElement('span');
+                title.textContent = row.label;
+                const value = document.createElement('span');
+                value.className = 'font-semibold';
+                value.textContent = `${row.count} · ${percent(row.rate)}`;
+                labels.append(title, value);
+                const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                bar.setAttribute('viewBox', '0 0 100 12');
+                bar.setAttribute('preserveAspectRatio', 'none');
+                bar.setAttribute('role', 'img');
+                bar.setAttribute('aria-label', `${row.label}: ${percent(row.rate)}`);
+                bar.setAttribute('class', 'block h-3 w-full overflow-hidden rounded-full');
+                const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                background.setAttribute('width', '100');
+                background.setAttribute('height', '12');
+                background.setAttribute('fill', '#e5e7eb');
+                const fill = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                fill.setAttribute('width', String(Math.max(0, Math.min(100, row.rate * 100))));
+                fill.setAttribute('height', '12');
+                fill.setAttribute('fill', '#4338ca');
+                bar.append(background, fill);
+                wrap.append(labels, bar);
+                container.appendChild(wrap);
+            });
+        }
+
+        async function loadTrials() {
+            const body = byId('trialRecords');
+            try {
+                const data = await apiJson('/api/admin/semesters/trial-records');
+                body.replaceChildren();
+                if (!data.services.length) {
+                    const row = document.createElement('tr');
+                    const cell = document.createElement('td');
+                    cell.colSpan = 5;
+                    cell.className = 'p-4 text-gray-500';
+                    cell.textContent = 'No Trial Attendance Records yet.';
+                    row.appendChild(cell);
+                    body.appendChild(row);
+                    return;
+                }
+                data.services.forEach(service => {
+                    const row = document.createElement('tr');
+                    row.className = 'border-b';
+                    const values = [service.event_type, safeDate(service.event_date), service.status, service.attendance_count];
+                    values.forEach(value => {
+                        const cell = document.createElement('td');
+                        cell.className = 'p-3';
+                        cell.textContent = value;
+                        row.appendChild(cell);
+                    });
+                    const exportCell = document.createElement('td');
+                    exportCell.className = 'p-3';
+                    const link = document.createElement('a');
+                    link.href = `/api/events/${service.id}/export`;
+                    link.className = 'font-semibold text-indigo-700 underline';
+                    link.textContent = 'Download';
+                    exportCell.appendChild(link);
+                    row.appendChild(exportCell);
+                    body.appendChild(row);
+                });
+            } catch (error) {
+                body.replaceChildren();
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 5;
+                cell.className = 'p-3 text-red-700';
+                cell.textContent = error.message;
+                row.appendChild(cell);
+                body.appendChild(row);
+            }
+        }
+
+        byId('refreshSemesters').addEventListener('click', () => loadSemesters());
+        byId('refreshTrials').addEventListener('click', loadTrials);
+
+        byId('cleanupPreviewButton').addEventListener('click', async () => {
+            try {
+                cleanupPreview = await apiJson('/api/admin/maintenance/cleanup/preview');
+                const list = byId('cleanupCandidates');
+                list.replaceChildren();
+                cleanupPreview.members.forEach(member => {
+                    const item = document.createElement('li');
+                    item.textContent = `#${member.id} · ${member.full_name} · ${member.email}`;
+                    list.appendChild(item);
+                });
+                byId('cleanupStatus').textContent = `${cleanupPreview.candidate_count} candidate(s) found. This is a dry run; no rows were changed.`;
+                byId('cleanupForm').classList.toggle('hidden', cleanupPreview.candidate_count === 0);
+            } catch (error) {
+                byId('cleanupStatus').textContent = error.message;
+            }
+        });
+        byId('cleanupForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            if (!cleanupPreview || byId('cleanupPhrase').value !== cleanupPreview.confirmation_phrase) {
+                byId('cleanupStatus').textContent = 'Enter the exact confirmation phrase from the dry-run.';
+                return;
+            }
+            const button = byId('cleanupApplyButton');
+            button.disabled = true;
+            try {
+                const result = await apiJson('/api/admin/maintenance/cleanup/apply', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        candidate_ids: cleanupPreview.candidate_ids,
+                        confirm_count: cleanupPreview.candidate_count,
+                        confirmation: cleanupPreview.confirmation_phrase
+                    })
+                });
+                byId('cleanupStatus').textContent = `Removed ${result.deleted_members} test account(s) and ${result.deleted_attendance_rows} attendance row(s).`;
+                byId('cleanupForm').classList.add('hidden');
+                cleanupPreview = null;
+                await loadTrials();
+            } catch (error) {
+                byId('cleanupStatus').textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        (async function init() {
+            try {
+                await loadIdentity();
+                await loadSemesters();
+                await loadTrials();
+            } catch (error) {
+                byId('semesterListStatus').textContent = error.message;
+            }
+        }());
+    </script>
+</body>
+</html>

@@ -14,7 +14,6 @@ const { body, param, validationResult } = require('express-validator');
 const pool = require('./config/db');
 const csrfProtection = require('./middleware/csrf');
 const { requireAdminAPI, requireMemberAPI, requireAdminPage, requireMemberPage } = require('./middleware/auth');
-const { sendEmail } = require('./services/email');
 const requestLogging = require('./middleware/request-logging');
 const logger = require('./services/logger');
 const { reportError } = require('./services/error-monitoring');
@@ -22,6 +21,7 @@ const { createAdminRouter } = require('./routes/admin');
 const metrics = require('./services/metrics');
 const { createAttendanceService } = require('./services/attendance-service');
 const { createServiceQrToken, verifyServiceQrToken } = require('./services/service-qr');
+const { endExpiredSemesters } = require('./services/semester-lifecycle');
 
 function inlineScriptHashes() {
     const publicDir = path.join(__dirname, 'public');
@@ -98,6 +98,17 @@ function getAccraDate() {
     return `${values.year}-${values.month}-${values.day}`;
 }
 
+function getAccraTime() {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Accra',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+    }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.hour}:${values.minute}:00`;
+}
+
 async function createExportReadyNotification(client, event) {
     const inserted = await client.query(`
         INSERT INTO admin_notifications (event_id, title, body)
@@ -161,11 +172,9 @@ async function closeEventAttendance(eventId, { actorAdminId = null, reason = 'ma
     }
 }
 
-let lastExpirationCheckDate = null;
 let expirationCheckPromise = null;
 async function closeExpiredServices() {
     const today = getAccraDate();
-    if (lastExpirationCheckDate === today) return;
     if (expirationCheckPromise) return expirationCheckPromise;
 
     expirationCheckPromise = (async () => {
@@ -194,9 +203,13 @@ async function closeExpiredServices() {
             const expired = await client.query(`
                 UPDATE events
                 SET status = 'Closed', ended_at = COALESCE(ended_at, CURRENT_TIMESTAMP), end_reason = 'automatic'
-                WHERE status = 'Active' AND event_date < $1::date
+                WHERE status = 'Active'
+                  AND (
+                      event_date < $1::date
+                      OR (event_date = $1::date AND $2::time >= TIME '23:59')
+                  )
                 RETURNING id, event_type, event_date
-            `, [today]);
+            `, [today, getAccraTime()]);
             for (const event of expired.rows) {
                 await client.query(
                     'INSERT INTO audit_logs (action_type, details) VALUES ($1, $2)',
@@ -204,8 +217,8 @@ async function closeExpiredServices() {
                 );
                 await createExportReadyNotification(client, event);
             }
+            await endExpiredSemesters(client, { date: today, time: getAccraTime() });
             await client.query('COMMIT');
-            lastExpirationCheckDate = today;
         } catch (error) {
             await client.query('ROLLBACK').catch(() => {});
             throw error;
@@ -588,10 +601,13 @@ app.post('/api/members', sensitiveAdminLimiter, requireAdminAPI, [
 
 // Service days are evaluated in Accra time, independently of the host timezone.
 app.post('/api/events', sensitiveAdminLimiter, requireAdminAPI, [
-    body('event_type').trim().escape().notEmpty()
-], checkValidation, async (req, res) => {
+    body('event_type').trim().escape().notEmpty(),
+    body('record_type').isIn(['semester', 'trial']).withMessage('Choose Semester Attendance or Trial Attendance Records.'),
+    body('semester_id').optional({ values: 'null' }).isInt({ min: 1 })
+], checkValidation, async (req, res, next) => {
+    const client = await pool.connect();
     try {
-        const { event_type } = req.body;
+        const { event_type, record_type: recordType } = req.body;
         const today = getAccraDate();
         const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
         
@@ -608,13 +624,46 @@ app.post('/api/events', sensitiveAdminLimiter, requireAdminAPI, [
             return res.status(400).json({ success: false, message: 'Trial Test Service is only available on 2026-12-30 in Africa/Accra.' });
         }
 
-        const newEvent = await pool.query(
-            'INSERT INTO events (event_type, event_date) VALUES ($1, $2::date) RETURNING *',
-            [event_type, today]
+        let semesterId = null;
+        if (recordType === 'semester') {
+            if (!req.body.semester_id) {
+                return res.status(400).json({ success: false, message: 'Select an active semester before starting Semester Attendance.' });
+            }
+            await client.query('BEGIN');
+            const semester = await client.query(
+                "SELECT id, label, start_date, end_date FROM semesters WHERE id = $1 AND status = 'active' FOR SHARE",
+                [req.body.semester_id]
+            );
+            if (!semester.rowCount) {
+                await client.query('ROLLBACK');
+                return res.status(409).json({ success: false, message: 'The selected semester is not active. Choose Trial Attendance Records or an active semester.' });
+            }
+            if (today < String(semester.rows[0].start_date).slice(0, 10) || today > String(semester.rows[0].end_date).slice(0, 10)) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ success: false, message: 'Today is outside the selected semester dates.' });
+            }
+            semesterId = semester.rows[0].id;
+        } else if (req.body.semester_id) {
+            return res.status(400).json({ success: false, message: 'Trial Attendance Records cannot be linked to a semester.' });
+        } else {
+            await client.query('BEGIN');
+        }
+        const newEvent = await client.query(`
+            INSERT INTO events (event_type, event_date, record_type, semester_id)
+            VALUES ($1, $2::date, $3, $4) RETURNING *
+        `, [event_type, today, recordType, semesterId]);
+        await client.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            ['EVENT_STARTED', `Started ${event_type} (ID ${newEvent.rows[0].id}) in ${recordType} attendance.`, req.session.adminId]
         );
-        logAudit('EVENT_STARTED', `Started new event: ${event_type} (ID: ${newEvent.rows[0].id})`, req.session.adminId);
+        await client.query('COMMIT');
         res.json({ success: true, message: "Event started!", event: newEvent.rows[0] });
-    } catch (err) { res.status(500).json({ success: false, message: "Failed to start event." }); }
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        next(err);
+    } finally {
+        client.release();
+    }
 });
 
 // END ATTENDANCE TOGGLE
@@ -1057,84 +1106,73 @@ app.get('/api/member-history/:id', requireMemberAPI, async (req, res) => {
     } catch (err) { res.status(500).json({ success: false }); }
 });
 
-app.post('/api/followup', requireAdminAPI, async (req, res) => {
+app.post('/api/followup', sensitiveAdminLimiter, requireAdminAPI, async (req, res, next) => {
+    const eventId = Number(req.body.event_id);
+    if (!Number.isInteger(eventId) || eventId < 1) {
+        return res.status(400).json({ success: false, message: 'Choose a valid service for follow-up.' });
+    }
+    const client = await pool.connect();
     try {
-        // Query absentees, pulling their email instead of phone number
-        const absenteeQuery = await pool.query(
-            `SELECT full_name, email FROM members WHERE is_active = TRUE AND id NOT IN (SELECT member_id FROM attendance WHERE event_id = $1)`,
-            [req.body.event_id]
+        await client.query('BEGIN');
+        const event = await client.query('SELECT id, event_type, event_date FROM events WHERE id = $1', [eventId]);
+        if (!event.rowCount) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, message: 'Service not found.' });
+        }
+        const absent = await client.query(`
+            SELECT m.id FROM members m
+            WHERE m.is_active = TRUE
+              AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.event_id = $1 AND a.member_id = m.id)
+            ORDER BY m.id
+        `, [eventId]);
+        if (!absent.rowCount) {
+            await client.query('COMMIT');
+            return res.json({ success: true, recipient_count: 0, message: '100% attendance. No in-app reminders were needed.' });
+        }
+        const notification = await client.query(`
+            INSERT INTO notifications (title, body, audience, event_id, created_by_admin_id)
+            VALUES ($1, $2, 'event_absent', $3, $4) RETURNING id
+        `, [
+            'We missed you at service',
+            'We noticed you missed the recent service. We hope you are doing well and would be glad to see you at the next service.',
+            eventId,
+            req.session.adminId
+        ]);
+        for (const member of absent.rows) {
+            await client.query(
+                'INSERT INTO notification_recipients (notification_id, member_id) VALUES ($1, $2)',
+                [notification.rows[0].id, member.id]
+            );
+        }
+        await client.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
+            ['FOLLOW_UP_TRIGGERED', `Sent in-app reminder to ${absent.rowCount} absent member(s) for ${event.rows[0].event_type} (${event.rows[0].event_date}).`, req.session.adminId]
         );
-        
-        if (absenteeQuery.rows.length === 0) {
-            return res.json({ success: true, message: "100% Attendance!" });
-        }
-
-        let count = 0;
-        // Loop through absentees and send an email to each
-        for (let person of absenteeQuery.rows) {
-            if (person.email) {
-                await sendEmail({
-                    to: person.email,
-                    subject: 'We missed you today!',
-                    html: `
-                        <div style="font-family: Arial, sans-serif; color: #333;">
-                            <h2 style="color: #1e3a8a;">Hello ${person.full_name.split(' ')[0]},</h2>
-                            <p>We noticed you weren't at service today and just wanted to check in. We hope everything is going well and look forward to seeing you next time!</p>
-                        </div>
-                    `
-                });
-                count++;
-            }
-        }
-        
-        logAudit('FOLLOW_UP_TRIGGERED', `Sent ${count} absentee emails for event ID: ${req.body.event_id}`, req.session.adminId);
-        res.json({ success: true, message: `Successfully sent ${count} follow-up emails.` });
-        
-    } catch (err) { 
-        console.error("Follow-up Error:", err);
-        res.status(500).json({ success: false, message: "Failed to send follow-ups." }); 
+        await client.query('COMMIT');
+        res.json({ success: true, recipient_count: absent.rowCount, message: `In-app reminders sent to ${absent.rowCount} member(s).` });
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        next(error);
+    } finally {
+        client.release();
     }
 });
 
-// PASSWORD RECOVERY (single-use hashed reset links)
-const passwordResetMessage = 'If that email is registered, a reset link has been sent.';
-app.post('/api/forgot-password', passwordResetLimiter, [body('email').trim().normalizeEmail().isEmail()], async (req, res) => {
+// Password recovery remains generic while external email delivery is paused.
+const passwordResetMessage = 'Email delivery is paused. Please contact an administrator for help resetting your password.';
+app.post('/api/forgot-password', passwordResetLimiter, [body('email').trim().normalizeEmail().isEmail()], async (req, res, next) => {
     if (!validationResult(req).isEmpty()) return res.json({ success: true, message: passwordResetMessage });
-    let memberId;
-    let tokenHash;
     try {
         const email = req.body.email.toLowerCase();
         const member = await pool.query('SELECT id, email FROM members WHERE email = $1', [email]);
         if (member.rows.length === 0) return res.status(200).json({ success: true, message: passwordResetMessage });
-
-        const resetToken = crypto.randomBytes(32).toString('hex');
-        tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
-        memberId = member.rows[0].id;
-        await pool.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND used_at IS NULL', [memberId]);
-        await pool.query(
-            'INSERT INTO password_reset_tokens (member_id, token_hash, expires_at) VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL \'15 minutes\')',
-            [memberId, tokenHash]
+        logAudit(
+            'PASSWORD_RESET_REQUEST',
+            `Password recovery requested for member ID ${member.rows[0].id}; external email delivery is paused.`
         );
-        const baseUrl = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-        const resetLink = `${baseUrl}/reset_password.html?token=${resetToken}`;
-        
-        await sendEmail({
-            to: email,
-            subject: 'Secure Password Reset Request',
-            html: `<div style="font-family: Arial, sans-serif;">
-                    <h2 style="color: #1e3a8a;">Password Reset</h2>
-                    <a href="${resetLink}" style="background-color: #1e3a8a; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Reset Password</a>
-                   </div>`
-        });
-        
-        logAudit('PASSWORD_RESET_REQUEST', `Sent email reset link to: ${email}`);
         res.json({ success: true, message: passwordResetMessage });
-    } catch (err) { 
-        console.error("Email Error:", err);
-        if (memberId && tokenHash) {
-            await pool.query('UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE member_id = $1 AND token_hash = $2', [memberId, tokenHash]).catch(() => {});
-        }
-        res.status(503).json({ success: false, message: 'Could not send email. Please try again.' });
+    } catch (error) {
+        next(error);
     }
 });
 
@@ -1281,16 +1319,17 @@ app.post('/api/followup/contact', sensitiveAdminLimiter, requireAdminAPI, [
     body('outcome').isIn(['contacted', 'no_response', 'follow_up_needed', 'resolved']),
     body('contact_method').isIn(['email', 'phone', 'in_person']),
     body('note').optional({ values: 'falsy' }).trim().isLength({ max: 500 })
-], checkValidation, async (req, res) => {
+], checkValidation, async (req, res, next) => {
+    let client;
     try {
         const eventId = Number(req.body.event_id);
         const memberId = Number(req.body.member_id);
         const absentee = await pool.query(`
-            SELECT m.id, m.full_name
+            SELECT m.id, m.full_name, e.record_type, e.semester_id
             FROM members m
+            JOIN events e ON e.id = $2
             WHERE m.id = $1
               AND m.is_active = TRUE
-              AND EXISTS (SELECT 1 FROM events WHERE id = $2)
               AND NOT EXISTS (
                   SELECT 1 FROM attendance a WHERE a.event_id = $2 AND a.member_id = m.id
               )
@@ -1307,14 +1346,38 @@ app.post('/api/followup/contact', sensitiveAdminLimiter, requireAdminAPI, [
             contactMethod: req.body.contact_method,
             note: req.body.note || ''
         };
-        const record = await pool.query(
-            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3) RETURNING created_at',
+        const status = req.body.outcome === 'follow_up_needed'
+            ? 'no_response'
+            : req.body.outcome === 'resolved' ? 'contacted' : req.body.outcome;
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const record = await client.query(`
+            INSERT INTO follow_up_contacts (
+                member_id, record_type, semester_id, event_id, status, channel, note,
+                contacted_by_admin_id, contacted_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
+            RETURNING created_at
+        `, [
+            memberId,
+            absentee.rows[0].record_type || 'trial',
+            absentee.rows[0].semester_id,
+            eventId,
+            status,
+            req.body.contact_method,
+            req.body.note || '',
+            req.session.adminId
+        ]);
+        await client.query(
+            'INSERT INTO audit_logs (action_type, details, actor_admin_id) VALUES ($1, $2, $3)',
             ['FOLLOW_UP_CONTACT_RECORDED', JSON.stringify(details), req.session.adminId]
         );
+        await client.query('COMMIT');
         res.json({ success: true, contact: { ...details, created_at: record.rows[0].created_at } });
     } catch (err) {
-        console.error('Follow-up contact record error:', err);
-        res.status(500).json({ success: false, message: 'Failed to record the follow-up contact.' });
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        next(err);
+    } finally {
+        if (client) client.release();
     }
 });
 
@@ -1404,6 +1467,7 @@ app.get('/members_list.html', requireAdminPage, (req, res) => res.sendFile(path.
 app.get('/projector.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'projector.html')));
 app.get('/manual_checkin.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'manual_checkin.html')));
 app.get('/followup.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'followup.html')));
+app.get('/semesters.html', requireAdminPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'semesters.html')));
 app.get('/member_dashboard.html', requireMemberPage, (req, res) => res.sendFile(path.join(__dirname, 'public', 'member_dashboard.html')));
 app.get('/forget_password.html', (req, res) => res.sendFile(path.join(__dirname, 'public', 'forgot-password.html')));
 app.get('/reset_password.html', (req, res) => res.sendFile(path.join(__dirname, 'public', 'reset-password.html')));
@@ -1439,12 +1503,12 @@ const server = app.listen(PORT, () => {
 
 const expirationCheckTimer = setInterval(() => {
     closeExpiredServices().catch(error => {
-        logger.error('service_expiration_check_failed', { message: error.message });
+        logger.error('attendance_expiration_check_failed', { message: error.message });
     });
-}, 15 * 60 * 1000);
+}, 60 * 1000);
 expirationCheckTimer.unref();
 closeExpiredServices().catch(error => {
-    logger.error('startup_service_expiration_check_failed', { message: error.message });
+    logger.error('startup_attendance_expiration_check_failed', { message: error.message });
 });
 
 async function shutdown(signal) {

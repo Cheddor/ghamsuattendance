@@ -30,6 +30,7 @@
             <button class="admin-nav-link" type="button" data-href="/members_list.html"><span aria-hidden="true">◎</span> Members</button>
             <button class="admin-nav-link" type="button" data-href="/manual_checkin.html"><span aria-hidden="true">✓</span> Check-in</button>
             <button class="admin-nav-link" type="button" data-href="/followup.html"><span aria-hidden="true">↗</span> Follow-up</button>
+            <button class="admin-nav-link" type="button" data-href="/semesters.html"><span aria-hidden="true">▤</span> Semesters</button>
             <p class="admin-sidebar-label admin-sidebar-label-spaced">Administration</p>
             <button class="admin-nav-link" type="button" data-href="/admin_management.html"><span aria-hidden="true">⚙</span> Settings</button>
         </aside>
@@ -193,6 +194,18 @@
                         <option value="Tuesday Service">Tuesday Service</option>
                         <option value="Trial Test Service">Trial Test Service · 30 Dec 2026</option>
                     </select>
+                    <label for="attendanceBucket" class="block text-sm font-semibold text-gray-700">Attendance record bucket</label>
+                    <select id="attendanceBucket" required class="w-full px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-brand-purple focus:border-brand-purple outline-none">
+                        <option value="" disabled selected>Choose a bucket for this service…</option>
+                        <option value="semester">Semester Attendance</option>
+                        <option value="trial">Trial Attendance Records</option>
+                    </select>
+                    <label for="serviceSemester" class="hidden text-sm font-semibold text-gray-700" id="serviceSemesterLabel">Active semester
+                        <select id="serviceSemester" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" disabled>
+                            <option value="">No active semester available</option>
+                        </select>
+                    </label>
+                    <p id="attendanceBucketStatus" class="text-sm text-gray-600" role="status">Choose the attendance bucket every time you start a service.</p>
                     <button type="submit" class="w-full bg-brand-blue hover:bg-blue-800 text-white font-bold py-2 px-4 rounded-md transition-colors">
                         Launch New Event
                     </button>
@@ -496,13 +509,24 @@
         document.getElementById('startServiceForm').addEventListener('submit', async (e) => {
             e.preventDefault();
             const eventType = document.getElementById('eventType').value;
+            const recordType = document.getElementById('attendanceBucket').value;
+            const semesterId = document.getElementById('serviceSemester').value;
             const messageBox = document.getElementById('startMessage');
+            if (!recordType || (recordType === 'semester' && !semesterId)) {
+                messageBox.textContent = 'Choose a valid attendance bucket before starting this service.';
+                messageBox.className = 'text-sm font-semibold mt-2 text-brand-red';
+                return;
+            }
 
             try {
                 const response = await fetch('/api/events', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ event_type: eventType })
+                    body: JSON.stringify({
+                        event_type: eventType,
+                        record_type: recordType,
+                        ...(recordType === 'semester' ? { semester_id: Number(semesterId) } : {})
+                    })
                 });
 
                 const data = await response.json();
@@ -522,6 +546,7 @@
         });
 
         document.getElementById('trendPeriod').addEventListener('change', loadStats);
+        document.getElementById('attendanceBucket').addEventListener('change', updateServiceSemesterVisibility);
         document.getElementById('checkinSearch').addEventListener('input', () => renderCheckins(activeCheckins));
         document.getElementById('refreshCheckins').addEventListener('click', loadLiveService);
         document.getElementById('notificationAudience').addEventListener('change', refreshAudiencePreview);
@@ -590,11 +615,15 @@
                     title.textContent = notification.title;
                     const details = document.createElement('p');
                     details.className = 'text-sm text-gray-600';
-                    details.textContent = `${notification.event_type} · ${formatEventDate(notification.event_date)}${notification.read_at ? '' : ' · New'}`;
+                    details.textContent = notification.semester_id
+                        ? `${notification.semester_label} · ${notification.semester_start_date} – ${notification.semester_end_date}${notification.read_at ? '' : ' · New'}`
+                        : `${notification.event_type} · ${formatEventDate(notification.event_date)}${notification.read_at ? '' : ' · New'}`;
                     copy.append(title, details);
                     const link = document.createElement('a');
                     link.className = 'w-fit rounded bg-indigo-700 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-800';
-                    link.href = `/api/events/${notification.event_id}/export`;
+                    link.href = notification.semester_id
+                        ? `/api/admin/semesters/${notification.semester_id}/export.xlsx`
+                        : `/api/events/${notification.event_id}/export`;
                     link.textContent = 'Download Excel';
                     link.addEventListener('click', () => {
                         fetch(`/api/admin/notifications/inbox/${notification.id}/read`, { method: 'POST' }).catch(() => {});
@@ -629,6 +658,58 @@
         loadNotificationEvents();
         loadNotificationHistory();
         loadExportNotifications();
+        loadServiceSemesters();
+
+        async function loadServiceSemesters() {
+            const bucketStatus = document.getElementById('attendanceBucketStatus');
+            const select = document.getElementById('serviceSemester');
+            try {
+                const response = await fetch('/api/admin/semesters');
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || 'Could not load active semesters.');
+                const active = data.semesters.filter(semester => semester.status === 'active');
+                const semesterBucketOption = document.querySelector('#attendanceBucket option[value="semester"]');
+                if (semesterBucketOption) semesterBucketOption.disabled = active.length === 0;
+                select.replaceChildren();
+                active.forEach(semester => {
+                    const option = document.createElement('option');
+                    option.value = semester.id;
+                    option.textContent = `${semester.label} · ${String(semester.start_date).slice(0, 10)} – ${String(semester.end_date).slice(0, 10)}`;
+                    select.appendChild(option);
+                });
+                select.disabled = active.length === 0;
+                if (!active.length) {
+                    const option = document.createElement('option');
+                    option.value = '';
+                    option.textContent = 'No active semester available';
+                    select.appendChild(option);
+                    bucketStatus.textContent = 'No semester is active. Trial Attendance Records is available; create and approve a semester in Semesters.';
+                }
+                updateServiceSemesterVisibility();
+            } catch (error) {
+                bucketStatus.textContent = error.message;
+                select.disabled = true;
+                const semesterBucketOption = document.querySelector('#attendanceBucket option[value="semester"]');
+                if (semesterBucketOption) semesterBucketOption.disabled = true;
+            }
+        }
+
+        function updateServiceSemesterVisibility() {
+            const bucket = document.getElementById('attendanceBucket').value;
+            const label = document.getElementById('serviceSemesterLabel');
+            const select = document.getElementById('serviceSemester');
+            const status = document.getElementById('attendanceBucketStatus');
+            label.classList.toggle('hidden', bucket !== 'semester');
+            if (bucket === 'semester' && !select.value) {
+                status.textContent = 'No active semester is available. Choose Trial Attendance Records or approve a semester first.';
+            } else if (bucket === 'semester') {
+                status.textContent = 'This service will be linked to the selected active semester.';
+            } else if (bucket === 'trial') {
+                status.textContent = 'This service will be stored under Trial Attendance Records.';
+            } else {
+                status.textContent = 'Choose the attendance bucket every time you start a service.';
+            }
+        }
 
         document.getElementById('attendanceGoalForm').addEventListener('submit', async event => {
             event.preventDefault();

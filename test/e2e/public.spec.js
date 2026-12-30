@@ -10,6 +10,8 @@ test('landing page is usable without a CDN', async ({ page }) => {
 test('protected pages redirect to the relevant login page', async ({ page }) => {
     await page.goto('/admin.html');
     await expect(page).toHaveURL(/admin_login\.html/);
+    await page.goto('/semesters.html');
+    await expect(page).toHaveURL(/admin_login\.html/);
     await page.goto('/member_dashboard.html');
     await expect(page).toHaveURL(/member_login\.html/);
 });

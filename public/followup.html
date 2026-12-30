@@ -8,276 +8,516 @@
     <script src="/app.js"></script>
 </head>
 <body class="min-h-screen bg-gray-50 font-sans">
-    <nav class="bg-blue-900 text-white shadow-md">
+    <nav class="bg-blue-900 text-white shadow-md" aria-label="Primary navigation">
         <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-4">
-            <h1 class="text-xl font-bold tracking-wider">GHAMSU UPSA LOCAL</h1>
-            <button id="logoutButton" class="text-sm font-semibold hover:text-gray-300">Logout</button>
+            <a href="/admin.html" class="text-xl font-bold tracking-wider">GHAMSU UPSA LOCAL</a>
+            <div class="flex items-center gap-4">
+                <a href="/semesters.html" class="text-sm font-semibold">Semester portal</a>
+                <button data-action="logout" class="text-sm font-semibold hover:text-gray-300" type="button">Logout</button>
+            </div>
         </div>
     </nav>
-    <div class="mb-8 border-b bg-white shadow-sm">
-        <nav class="mx-auto flex max-w-7xl gap-6 overflow-x-auto px-4 py-3">
-            <a href="/admin.html" class="whitespace-nowrap text-gray-600 hover:text-purple-700">Service Dashboard</a>
-            <a href="/add_member.html" class="whitespace-nowrap text-gray-600 hover:text-purple-700">Register Member</a>
-            <a href="/members_list.html" class="whitespace-nowrap text-gray-600 hover:text-purple-700">Member Directory</a>
-            <a href="/followup.html" class="whitespace-nowrap border-b-2 border-blue-900 pb-1 font-bold text-blue-900">Absentee Follow-up</a>
-        </nav>
-    </div>
-    <main class="mx-auto max-w-6xl px-4 pb-12">
-        <section class="rounded-lg border-t-4 border-red-600 bg-white p-4 shadow-md sm:p-6">
-            <div class="mb-5 flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                    <h2 class="text-2xl font-bold text-gray-800">Follow-up Dashboard</h2>
-                    <p id="eventSubtitle" class="mt-1 text-sm text-gray-500">Loading most recent service data…</p>
-                </div>
-                <button id="refreshButton" class="rounded bg-gray-100 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200">Refresh List</button>
-            </div>
+    <main class="mx-auto max-w-7xl space-y-6 px-4 py-8">
+        <header class="rounded-xl bg-white p-6 shadow-sm">
+            <p class="text-sm font-bold uppercase tracking-wide text-indigo-700">Member care</p>
+            <h1 class="mt-1 text-3xl font-black text-gray-900">Absentee Follow-up</h1>
+            <p id="eventSubtitle" class="mt-2 text-sm text-gray-600">Loading attendance scope…</p>
+        </header>
 
-            <div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label class="text-sm font-semibold text-gray-700">Search absentees
-                    <input id="memberSearch" type="search" placeholder="Name or email" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal">
-                </label>
-                <label class="text-sm font-semibold text-gray-700">Contact status
-                    <select id="contactFilter" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal">
-                        <option value="all">All absentees</option>
-                        <option value="not_contacted">Not contacted</option>
-                        <option value="contacted">Contacted</option>
-                        <option value="no_response">No response</option>
-                        <option value="follow_up_needed">Follow-up needed</option>
-                        <option value="resolved">Resolved</option>
-                    </select>
-                </label>
-            </div>
-            <p id="pageStatus" class="mb-3 text-sm text-gray-500" role="status"></p>
-            <div class="overflow-x-auto">
-                <table class="w-full min-w-[760px] text-left">
-                    <thead>
-                        <tr class="border-b bg-gray-50 text-xs uppercase tracking-wider text-gray-700">
-                            <th class="px-4 py-3">Member</th>
-                            <th class="px-4 py-3">Contact Status</th>
-                            <th class="px-4 py-3">Last Contact</th>
-                            <th class="px-4 py-3 text-right">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="absenteeTableBody" class="divide-y divide-gray-100 text-sm">
-                        <tr><td colspan="4" class="px-4 py-8 text-center text-gray-500">Loading absentees…</td></tr>
-                    </tbody>
-                </table>
-            </div>
+        <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Follow-up key performance indicators">
+            <article class="rounded-lg bg-white p-4 shadow-sm"><p class="text-xs font-bold uppercase text-gray-500">Absentees this week</p><p id="kpiWeek" class="mt-1 text-3xl font-black text-gray-900">—</p></article>
+            <article class="rounded-lg bg-white p-4 shadow-sm"><p class="text-xs font-bold uppercase text-gray-500">Contacted</p><p id="kpiContacted" class="mt-1 text-3xl font-black text-gray-900">—</p></article>
+            <article class="rounded-lg bg-white p-4 shadow-sm"><p class="text-xs font-bold uppercase text-gray-500">Not contacted</p><p id="kpiNotContacted" class="mt-1 text-3xl font-black text-gray-900">—</p></article>
+            <article class="rounded-lg bg-white p-4 shadow-sm"><p class="text-xs font-bold uppercase text-gray-500">Follow-ups due today</p><p id="kpiDue" class="mt-1 text-3xl font-black text-gray-900">—</p></article>
+            <article class="rounded-lg bg-white p-4 shadow-sm"><p class="text-xs font-bold uppercase text-gray-500">Repeat absentees · 3+</p><p id="kpiRepeat" class="mt-1 text-3xl font-black text-gray-900">—</p></article>
+        </section>
+
+        <section class="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(19rem,0.65fr)]">
+            <article class="rounded-xl bg-white p-5 shadow-sm">
+                <div class="flex flex-wrap items-end justify-between gap-4">
+                    <div class="grid flex-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <label class="text-sm font-semibold text-gray-700" for="scopeSelect">Attendance records
+                            <select id="scopeSelect" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                                <option value="semester">Semester Attendance</option>
+                                <option value="trial">Trial Attendance Records</option>
+                            </select>
+                        </label>
+                        <label id="semesterSelectWrap" class="text-sm font-semibold text-gray-700" for="semesterSelect">Semester
+                            <select id="semesterSelect" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2"><option value="">Loading…</option></select>
+                        </label>
+                        <label class="text-sm font-semibold text-gray-700" for="riskFilter">Risk queue
+                            <select id="riskFilter" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                                <option value="all">All absentees</option>
+                                <option value="missed_1">Missed 1 consecutive service</option>
+                                <option value="missed_2plus">Missed 2+ consecutive services</option>
+                                <option value="missed_3plus">Missed 3+ consecutive services</option>
+                                <option value="missed_week">Missed this week</option>
+                                <option value="under_50">Semester attendance under 50%</option>
+                                <option value="not_contacted">Not contacted yet</option>
+                                <option value="contacted">Contact status: Contacted</option>
+                                <option value="no_response">Contact status: No response</option>
+                                <option value="promised_to_attend">Contact status: Promised to attend</option>
+                                <option value="excuse_travelling">Contact status: Excuse / travelling</option>
+                                <option value="escalated_to_owner">Contact status: Escalated to Owner</option>
+                            </select>
+                        </label>
+                        <label class="text-sm font-semibold text-gray-700" for="searchInput">Search member
+                            <input id="searchInput" type="search" placeholder="Name or email" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2">
+                        </label>
+                    </div>
+                    <button id="refreshQueue" type="button" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold">Refresh</button>
+                </div>
+                <p id="queueStatus" class="mt-4 text-sm text-gray-600" role="status">Loading queue…</p>
+                <div class="mt-3 flex flex-wrap items-center gap-2 border-y py-3">
+                    <span id="selectionCount" class="mr-auto text-sm font-semibold text-gray-700">0 selected</span>
+                    <button id="openBulkPanel" type="button" class="rounded bg-indigo-700 px-3 py-2 text-sm font-semibold text-white" disabled>Bulk actions</button>
+                </div>
+                <div class="mt-3 overflow-x-auto">
+                    <table class="w-full min-w-[760px] text-left text-sm">
+                        <thead class="bg-gray-50 text-xs uppercase text-gray-500">
+                            <tr>
+                                <th class="p-3"><input id="selectAll" type="checkbox" aria-label="Select all visible absentees"></th>
+                                <th class="p-3">Member</th><th class="p-3">Attendance</th><th class="p-3">Missed in a row</th><th class="p-3">Follow-up status</th><th class="p-3">Next due</th>
+                            </tr>
+                        </thead>
+                        <tbody id="absenteeTableBody"><tr><td class="p-4 text-gray-500" colspan="6">Loading absentees…</td></tr></tbody>
+                    </table>
+                </div>
+                <div class="mt-3 flex items-center justify-between">
+                    <button id="previousPage" type="button" class="rounded border border-gray-300 px-3 py-2 text-sm font-semibold">Previous</button>
+                    <p id="pageLabel" class="text-sm text-gray-600">Page 1</p>
+                    <button id="nextPage" type="button" class="rounded border border-gray-300 px-3 py-2 text-sm font-semibold">Next</button>
+                </div>
+            </article>
+
+            <aside class="space-y-6">
+                <section id="bulkPanel" class="hidden rounded-xl border border-indigo-100 bg-white p-5 shadow-sm" aria-labelledby="bulkHeading">
+                    <h2 id="bulkHeading" class="text-lg font-bold text-gray-900">Bulk follow-up actions</h2>
+                    <p id="bulkSelectionSummary" class="mt-1 text-sm text-gray-600"></p>
+                    <label class="mt-4 block text-sm font-semibold text-gray-700" for="reminderTitle">Reminder title
+                        <input id="reminderTitle" maxlength="160" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2" value="We missed you at service">
+                    </label>
+                    <label class="mt-3 block text-sm font-semibold text-gray-700" for="templateSelect">Reminder template
+                        <select id="templateSelect" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2"><option value="">Default personalized check-in</option></select>
+                    </label>
+                    <label class="mt-3 block text-sm font-semibold text-gray-700" for="reminderBody">Editable in-app reminder
+                        <textarea id="reminderBody" rows="4" maxlength="5000" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2">Hi {{name}}, we noticed you missed {{missed}} of the last {{total}} services. We hope you are doing well and would be glad to see you at the next service.</textarea>
+                    </label>
+                    <div class="mt-2 flex gap-2">
+                        <label class="min-w-0 flex-1 text-sm font-semibold text-gray-700" for="templateName">Save as template
+                            <input id="templateName" maxlength="120" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2" placeholder="Template name">
+                        </label>
+                        <button id="saveTemplate" type="button" class="mt-6 rounded border border-gray-300 px-3 py-2 text-sm font-semibold">Save</button>
+                    </div>
+                    <button id="sendReminder" type="button" class="mt-3 w-full rounded bg-indigo-700 px-4 py-2 font-semibold text-white">Send personalized in-app reminders</button>
+                    <label class="mt-4 block text-sm font-semibold text-gray-700" for="bulkNote">Bulk note
+                        <textarea id="bulkNote" rows="2" maxlength="2000" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2" placeholder="Add a note to each selected member timeline"></textarea>
+                    </label>
+                    <div class="mt-3 flex flex-wrap gap-2">
+                        <button id="bulkMarkContacted" type="button" class="rounded border border-gray-300 px-3 py-2 text-sm font-semibold">Mark contacted</button>
+                        <button id="bulkAddNote" type="button" class="rounded border border-gray-300 px-3 py-2 text-sm font-semibold">Add note</button>
+                        <button id="closeBulkPanel" type="button" class="rounded border border-gray-300 px-3 py-2 text-sm font-semibold">Close</button>
+                    </div>
+                    <p id="bulkStatus" class="mt-3 text-sm text-gray-700" role="status"></p>
+                </section>
+
+                <section id="memberDetail" class="hidden rounded-xl bg-white p-5 shadow-sm" aria-labelledby="detailHeading">
+                    <h2 id="detailHeading" class="text-lg font-bold text-gray-900">Member follow-up timeline</h2>
+                    <p id="detailStatus" class="mt-1 text-sm text-gray-600" role="status"></p>
+                    <div id="detailContent" class="mt-3"></div>
+                    <form id="contactForm" class="mt-4 grid gap-3 border-t pt-4">
+                        <label class="text-sm font-semibold text-gray-700" for="contactOutcome">Outcome
+                            <select id="contactOutcome" required class="mt-1 block w-full rounded border border-gray-300 px-3 py-2">
+                                <option value="contacted">Contacted</option>
+                                <option value="no_response">No response</option>
+                                <option value="promised_to_attend">Contacted — promised to attend</option>
+                                <option value="excuse_travelling">Contacted — excuse/travelling</option>
+                                <option value="escalated_to_owner">Escalated to Owner</option>
+                            </select>
+                        </label>
+                        <label class="text-sm font-semibold text-gray-700" for="contactChannel">Contact channel
+                            <select id="contactChannel" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2">
+                                <option value="in_app">In-app reminder</option><option value="phone">Phone</option><option value="in_person">In person</option><option value="email">Email (manual)</option><option value="other">Other</option>
+                            </select>
+                        </label>
+                        <label class="text-sm font-semibold text-gray-700" for="contactNote">Contact note
+                            <textarea id="contactNote" maxlength="2000" rows="3" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2"></textarea>
+                        </label>
+                        <label class="text-sm font-semibold text-gray-700" for="nextFollowupDate">Next follow-up date
+                            <input id="nextFollowupDate" type="date" class="mt-1 block w-full rounded border border-gray-300 px-3 py-2">
+                        </label>
+                        <button id="saveContact" type="submit" class="rounded bg-indigo-700 px-4 py-2 font-semibold text-white">Record follow-up</button>
+                    </form>
+                </section>
+            </aside>
+        </section>
+
+        <section id="ownerActivity" class="hidden rounded-xl bg-white p-5 shadow-sm" aria-labelledby="ownerActivityHeading">
+            <h2 id="ownerActivityHeading" class="text-lg font-bold text-gray-900">Owner view · Follow-up activity by admin</h2>
+            <p id="ownerActivityStatus" class="mt-1 text-sm text-gray-600" role="status"></p>
+            <div id="ownerActivityContent" class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"></div>
         </section>
     </main>
-
     <script>
-        let eventInfo = null;
-        let absentees = [];
-        const outcomeLabels = {
-            contacted: 'Contacted',
-            no_response: 'No response',
-            follow_up_needed: 'Follow-up needed',
-            resolved: 'Resolved'
-        };
+        const byId = id => document.getElementById(id);
+        let queueMembers = [];
+        let selectedMembers = new Set();
+        let selectedMemberId = null;
+        let currentPage = 1;
+        let totalPages = 1;
+        let currentScope = 'semester';
+        let semesterId = null;
+        let templates = [];
 
-        async function logout() {
-            await fetch('/api/logout', { method: 'POST' });
-            window.location.href = '/admin_login.html';
+        async function apiJson(url, options = {}) {
+            const response = await fetch(url, options);
+            const data = await response.json();
+            if (!response.ok || !data.success) throw new Error(data.message || 'Request failed.');
+            return data;
         }
 
-        async function loadAbsentees() {
-            const body = document.getElementById('absenteeTableBody');
-            const status = document.getElementById('pageStatus');
-            body.replaceChildren();
-            try {
-                const response = await fetch('/api/attendance/absentees');
-                const data = await response.json();
-                if (!response.ok || !data.success) throw new Error(data.message || 'Could not load absentee list.');
-                eventInfo = data.event;
-                absentees = data.absentees || [];
-                document.getElementById('eventSubtitle').textContent = eventInfo
-                    ? `Absentees for ${eventInfo.name} · ${new Date(`${eventInfo.date}T00:00:00`).toLocaleDateString()}`
-                    : 'No services have been recorded yet.';
-                renderAbsentees();
-            } catch (error) {
-                status.textContent = error.message;
-                showEmpty('Failed to load absentees.');
+        function escapeStatus(value) {
+            return ({
+                not_contacted: 'Not contacted',
+                contacted: 'Contacted',
+                no_response: 'No response',
+                promised_to_attend: 'Promised to attend',
+                excuse_travelling: 'Excuse / travelling',
+                escalated_to_owner: 'Escalated to Owner'
+            })[value] || 'Not contacted';
+        }
+
+        async function loadSemesters() {
+            const data = await apiJson('/api/admin/semesters');
+            const select = byId('semesterSelect');
+            select.replaceChildren();
+            const active = data.semesters.filter(item => item.status === 'active');
+            select.add(new Option(active.length ? 'Select a semester…' : 'No active semester — choose a historical record', ''));
+            data.semesters.forEach(semester => {
+                const option = new Option(`${semester.label} · ${semester.status}`, semester.id);
+                select.add(option);
+            });
+            semesterId = active.length ? String(active[0].id) : null;
+            if (semesterId) select.value = semesterId;
+            byId('semesterSelectWrap').classList.toggle('hidden', currentScope !== 'semester');
+            if (!active.length) {
+                byId('eventSubtitle').textContent = 'No active semester. Trial Attendance Records is available, or choose an existing semester for historical follow-up.';
             }
         }
 
-        function renderAbsentees() {
-            const body = document.getElementById('absenteeTableBody');
-            const status = document.getElementById('pageStatus');
-            body.replaceChildren();
-            if (!eventInfo) return showEmpty('No service has been recorded yet.');
-            if (!absentees.length) return showEmpty('100% attendance. Everyone was checked in.');
+        async function loadTemplates() {
+            const data = await apiJson('/api/admin/followup/templates');
+            templates = data.templates;
+            const select = byId('templateSelect');
+            select.replaceChildren(new Option('Default personalized check-in', ''));
+            templates.forEach(template => select.add(new Option(template.name, template.id)));
+        }
 
-            const query = document.getElementById('memberSearch').value.trim().toLowerCase();
-            const filter = document.getElementById('contactFilter').value;
-            const filtered = absentees.filter(person => {
-                const matchesText = `${person.full_name} ${person.email}`.toLowerCase().includes(query);
-                const contactOutcome = person.last_contact?.outcome;
-                const matchesFilter = filter === 'all' || (filter === 'not_contacted' ? !contactOutcome : contactOutcome === filter);
-                return matchesText && matchesFilter;
+        async function loadQueue() {
+            const scope = byId('scopeSelect').value;
+            currentScope = scope;
+            semesterId = scope === 'semester' ? byId('semesterSelect').value : null;
+            const params = new URLSearchParams({
+                scope,
+                filter: byId('riskFilter').value,
+                page: String(currentPage),
+                per_page: '100'
             });
-            status.textContent = `${filtered.length} of ${absentees.length} absentees`;
-            if (!filtered.length) return showEmpty('No absentees match these filters.');
-
-            filtered.forEach(person => body.appendChild(createPersonRows(person)));
-        }
-
-        function createPersonRows(person) {
-            const fragment = document.createDocumentFragment();
-            const row = document.createElement('tr');
-            const memberCell = document.createElement('td');
-            memberCell.className = 'px-4 py-4';
-            const name = document.createElement('p');
-            name.className = 'font-semibold text-gray-800';
-            name.textContent = person.full_name;
-            const email = document.createElement('a');
-            email.className = 'text-gray-600 hover:underline';
-            email.href = `mailto:${encodeURIComponent(person.email)}`;
-            email.textContent = person.email;
-            memberCell.append(name, email);
-
-            const statusCell = document.createElement('td');
-            statusCell.className = 'px-4 py-4';
-            statusCell.textContent = person.last_contact ? outcomeLabels[person.last_contact.outcome] || 'Recorded' : 'Not contacted';
-            const dateCell = document.createElement('td');
-            dateCell.className = 'px-4 py-4 text-gray-600';
-            dateCell.textContent = person.last_contact ? `${new Date(person.last_contact.created_at).toLocaleString()} · ${person.last_contact.contact_method}` : '—';
-
-            const actionCell = document.createElement('td');
-            actionCell.className = 'px-4 py-4 text-right';
-            const actions = document.createElement('div');
-            actions.className = 'flex justify-end gap-2';
-            const previewButton = makeButton('Preview', 'border border-gray-300 text-gray-700 hover:bg-gray-50');
-            previewButton.addEventListener('click', () => previewRow.classList.toggle('hidden'));
-            const emailButton = document.createElement('a');
-            emailButton.className = 'rounded bg-blue-900 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800';
-            emailButton.textContent = 'Open Email';
-            const message = makeMessage(person);
-            emailButton.href = `mailto:${encodeURIComponent(person.email)}?subject=${encodeURIComponent(message.subject)}&body=${encodeURIComponent(message.body)}`;
-            const recordButton = makeButton('Record Contact', 'bg-indigo-700 text-white hover:bg-indigo-800');
-            recordButton.addEventListener('click', () => contactRow.classList.toggle('hidden'));
-            actions.append(previewButton, emailButton, recordButton);
-            actionCell.appendChild(actions);
-            row.append(memberCell, statusCell, dateCell, actionCell);
-
-            const previewRow = document.createElement('tr');
-            previewRow.className = 'hidden bg-blue-50/50';
-            const previewCell = document.createElement('td');
-            previewCell.colSpan = 4;
-            previewCell.className = 'px-4 py-4';
-            const subject = document.createElement('p');
-            subject.className = 'font-semibold text-gray-800';
-            subject.textContent = `Subject: ${message.subject}`;
-            const text = document.createElement('p');
-            text.className = 'mt-2 whitespace-pre-line text-sm text-gray-700';
-            text.textContent = message.body;
-            const copyButton = makeButton('Copy Message', 'mt-3 border border-gray-300 text-gray-700 hover:bg-white');
-            copyButton.addEventListener('click', async () => {
-                try {
-                    await navigator.clipboard.writeText(`Subject: ${message.subject}\n\n${message.body}`);
-                    copyButton.textContent = 'Copied';
-                } catch (_) { copyButton.textContent = 'Copy unavailable'; }
-            });
-            previewCell.append(subject, text, copyButton);
-            previewRow.appendChild(previewCell);
-
-            const contactRow = document.createElement('tr');
-            contactRow.className = 'hidden bg-indigo-50/50';
-            const contactCell = document.createElement('td');
-            contactCell.colSpan = 4;
-            contactCell.className = 'px-4 py-4';
-            const form = document.createElement('form');
-            form.className = 'grid grid-cols-1 gap-3 sm:grid-cols-4';
-            const method = makeSelect('Contact method', [['email', 'Email'], ['phone', 'Phone'], ['in_person', 'In person']]);
-            const outcome = makeSelect('Outcome', Object.entries(outcomeLabels));
-            const note = document.createElement('input');
-            note.type = 'text';
-            note.maxLength = 500;
-            note.placeholder = 'Optional note';
-            note.className = 'rounded-md border border-gray-300 px-3 py-2';
-            const save = document.createElement('button');
-            save.type = 'submit';
-            save.className = 'rounded-md bg-indigo-700 px-4 py-2 font-semibold text-white hover:bg-indigo-800';
-            save.textContent = 'Save Contact';
-            form.append(method, outcome, note, save);
-            form.addEventListener('submit', event => saveContact(event, person, method.value, outcome.value, note.value, save));
-            contactCell.appendChild(form);
-            contactRow.appendChild(contactCell);
-
-            fragment.append(row, previewRow, contactRow);
-            return fragment;
-        }
-
-        function makeButton(label, classes) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = `rounded px-3 py-2 text-xs font-semibold ${classes}`;
-            button.textContent = label;
-            return button;
-        }
-
-        function makeSelect(label, options) {
-            const select = document.createElement('select');
-            select.setAttribute('aria-label', label);
-            select.className = 'rounded-md border border-gray-300 px-3 py-2';
-            options.forEach(([value, text]) => {
-                const option = document.createElement('option');
-                option.value = value;
-                option.textContent = text;
-                select.appendChild(option);
-            });
-            return select;
-        }
-
-        function makeMessage(person) {
-            return {
-                subject: 'We missed you at our recent service',
-                body: `Hi ${person.full_name},\n\nWe noticed you weren't able to make it to our recent service. We just wanted to check in and make sure everything is okay.\n\nBest regards,\nThe Admin Team`
-            };
-        }
-
-        async function saveContact(event, person, method, outcome, note, button) {
-            event.preventDefault();
-            button.disabled = true;
-            button.textContent = 'Saving…';
+            if (semesterId) params.set('semester_id', semesterId);
+            byId('queueStatus').textContent = 'Loading follow-up queue…';
             try {
-                const response = await fetch('/api/followup/contact', {
+                const data = await apiJson(`/api/admin/followup/queues?${params}`);
+                queueMembers = data.members;
+                byId('queueStatus').textContent = data.message || `${data.total} absentee(s) · ${data.scope === 'trial' ? 'Trial Attendance Records' : data.semester?.label || 'Semester Attendance'}`;
+                byId('eventSubtitle').textContent = data.semester
+                    ? `${data.semester.label} · ${data.semester.status} · ${data.members.length} members on this page`
+                    : data.scope === 'trial' ? 'Trial Attendance Records · all unassigned service history' : data.message || 'Choose a semester.';
+                byId('kpiWeek').textContent = data.kpis.absentees_this_week;
+                byId('kpiContacted').textContent = data.kpis.contacted;
+                byId('kpiNotContacted').textContent = data.kpis.not_contacted;
+                byId('kpiDue').textContent = data.kpis.due_today;
+                byId('kpiRepeat').textContent = data.kpis.repeat_absentees;
+                totalPages = Math.max(1, Math.ceil(data.total / data.per_page));
+                byId('pageLabel').textContent = `Page ${data.page} of ${totalPages}`;
+                byId('previousPage').disabled = data.page <= 1;
+                byId('nextPage').disabled = data.page >= totalPages;
+                selectedMembers.clear();
+                byId('selectAll').checked = false;
+                renderQueue();
+            } catch (error) {
+                byId('queueStatus').textContent = error.message;
+                byId('absenteeTableBody').replaceChildren();
+            }
+        }
+
+        function renderQueue() {
+            const table = byId('absenteeTableBody');
+            table.replaceChildren();
+            const search = byId('searchInput').value.trim().toLowerCase();
+            const rows = queueMembers.filter(member => `${member.full_name} ${member.email}`.toLowerCase().includes(search));
+            if (!rows.length) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 6;
+                cell.className = 'p-6 text-center text-gray-500';
+                cell.textContent = 'No absentees match this queue and search.';
+                row.appendChild(cell);
+                table.appendChild(row);
+                updateSelection();
+                return;
+            }
+            rows.forEach(member => {
+                const row = document.createElement('tr');
+                row.className = 'border-b';
+                const checkCell = document.createElement('td');
+                checkCell.className = 'p-3';
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = selectedMembers.has(Number(member.id));
+                checkbox.setAttribute('aria-label', `Select ${member.full_name}`);
+                checkbox.addEventListener('change', () => {
+                    if (checkbox.checked) selectedMembers.add(Number(member.id));
+                    else selectedMembers.delete(Number(member.id));
+                    updateSelection();
+                });
+                checkCell.appendChild(checkbox);
+                const memberCell = document.createElement('td');
+                memberCell.className = 'p-3';
+                const open = document.createElement('button');
+                open.type = 'button';
+                open.className = 'font-semibold text-indigo-700 underline';
+                open.textContent = member.full_name;
+                open.addEventListener('click', () => loadMember(member.id));
+                const email = document.createElement('p');
+                email.className = 'text-xs text-gray-600';
+                email.textContent = member.email;
+                memberCell.append(open, email);
+                const attendance = document.createElement('td');
+                attendance.className = 'p-3';
+                attendance.textContent = `${member.attended}/${member.possible} · ${(member.attendance_rate * 100).toFixed(1)}%`;
+                const missed = document.createElement('td');
+                missed.className = 'p-3';
+                missed.textContent = String(member.missed_consecutive);
+                const status = document.createElement('td');
+                status.className = 'p-3';
+                status.textContent = escapeStatus(member.contact_status);
+                const due = document.createElement('td');
+                due.className = 'p-3';
+                due.textContent = member.next_follow_up_date ? String(member.next_follow_up_date).slice(0, 10) : '—';
+                row.append(checkCell, memberCell, attendance, missed, status, due);
+                table.appendChild(row);
+            });
+            updateSelection();
+        }
+
+        function updateSelection() {
+            byId('selectionCount').textContent = `${selectedMembers.size} selected`;
+            byId('openBulkPanel').disabled = selectedMembers.size === 0;
+            byId('bulkSelectionSummary').textContent = `${selectedMembers.size} selected member(s); reminders are delivered in-app only.`;
+        }
+
+        async function loadMember(id) {
+            selectedMemberId = Number(id);
+            byId('memberDetail').classList.remove('hidden');
+            byId('detailStatus').textContent = 'Loading member timeline…';
+            byId('detailContent').replaceChildren();
+            const params = new URLSearchParams({ scope: currentScope });
+            if (semesterId) params.set('semester_id', semesterId);
+            try {
+                const data = await apiJson(`/api/admin/followup/members/${id}?${params}`);
+                const member = data.member;
+                byId('detailStatus').textContent = `${member.full_name} · ${member.attended}/${member.possible} services · ${(member.attendance_rate * 100).toFixed(1)}% attendance`;
+                const missedHeading = document.createElement('h3');
+                missedHeading.className = 'mt-2 font-semibold text-gray-900';
+                missedHeading.textContent = 'Missed services';
+                const missedList = document.createElement('ul');
+                missedList.className = 'mt-1 list-disc pl-5 text-sm text-gray-700';
+                (member.missed_services || []).forEach(service => {
+                    const item = document.createElement('li');
+                    item.textContent = `${String(service.event_date).slice(0, 10)} · ${service.event_type}`;
+                    missedList.appendChild(item);
+                });
+                if (!member.missed_services?.length) {
+                    const item = document.createElement('li');
+                    item.textContent = 'No missed services recorded.';
+                    missedList.appendChild(item);
+                }
+                const historyHeading = document.createElement('h3');
+                historyHeading.className = 'mt-4 font-semibold text-gray-900';
+                historyHeading.textContent = 'Contact timeline';
+                const timeline = document.createElement('ol');
+                timeline.className = 'mt-1 space-y-2 text-sm';
+                data.contacts.forEach(contact => {
+                    const item = document.createElement('li');
+                    item.className = 'rounded border border-gray-200 p-2';
+                    item.textContent = `${contact.contacted_at ? new Date(contact.contacted_at).toLocaleString() : 'Note'} · ${escapeStatus(contact.status)} · ${contact.channel} · ${contact.admin_email || 'Admin'}${contact.note ? ` — ${contact.note}` : ''}${contact.next_follow_up_date ? ` · next ${String(contact.next_follow_up_date).slice(0, 10)}` : ''}`;
+                    timeline.appendChild(item);
+                });
+                if (!data.contacts.length) {
+                    const item = document.createElement('li');
+                    item.className = 'text-gray-500';
+                    item.textContent = 'No contact history has been recorded.';
+                    timeline.appendChild(item);
+                }
+                const message = document.createElement('p');
+                message.className = 'mt-4 text-sm text-gray-600';
+                message.textContent = `Last contacted: ${member.contacted_at ? new Date(member.contacted_at).toLocaleString() : 'Not contacted'}${member.contacted_by_email ? ` by ${member.contacted_by_email}` : ''}.`;
+                byId('detailContent').append(missedHeading, missedList, historyHeading, timeline, message);
+                const mailLink = document.createElement('a');
+                mailLink.className = 'mt-3 inline-block text-sm font-semibold text-indigo-700 underline';
+                mailLink.href = `mailto:${encodeURIComponent(member.email)}?subject=${encodeURIComponent('We missed you at our recent service')}&body=${encodeURIComponent(`Hi ${member.full_name}, we noticed you missed ${member.missed_services.length} of the last ${member.possible} services. We hope you are doing well.`)}`;
+                mailLink.textContent = 'Open email draft (manual)';
+                byId('detailContent').appendChild(mailLink);
+            } catch (error) {
+                byId('detailStatus').textContent = error.message;
+            }
+        }
+
+        async function submitBulk(action, extra = {}) {
+            const button = action === 'remind' ? byId('sendReminder') : action === 'mark_contacted' ? byId('bulkMarkContacted') : byId('bulkAddNote');
+            button.disabled = true;
+            byId('bulkStatus').textContent = 'Saving…';
+            try {
+                const payload = {
+                    action,
+                    member_ids: [...selectedMembers],
+                    scope: currentScope,
+                    ...(semesterId ? { semester_id: Number(semesterId) } : {}),
+                    ...extra
+                };
+                const result = await apiJson('/api/admin/followup/bulk', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ event_id: eventInfo.id, member_id: person.id, contact_method: method, outcome, note })
+                    body: JSON.stringify(payload)
                 });
-                const data = await response.json();
-                if (!response.ok || !data.success) throw new Error(data.message || 'Could not save contact record.');
-                person.last_contact = {
-                    outcome: data.contact.outcome,
-                    contact_method: data.contact.contactMethod,
-                    created_at: data.contact.created_at,
-                    note: data.contact.note
-                };
-                renderAbsentees();
-                document.getElementById('pageStatus').textContent = `Contact recorded for ${person.full_name}.`;
+                byId('bulkStatus').textContent = action === 'remind'
+                    ? `In-app reminders sent to ${result.recipient_count} selected member(s).`
+                    : `Updated ${result.updated_count} member timeline(s).`;
+                await loadQueue();
             } catch (error) {
-                document.getElementById('pageStatus').textContent = error.message;
+                byId('bulkStatus').textContent = error.message;
+            } finally {
                 button.disabled = false;
-                button.textContent = 'Retry Save';
             }
         }
 
-        function showEmpty(text) {
-            const row = document.createElement('tr');
-            const cell = document.createElement('td');
-            cell.colSpan = 4;
-            cell.className = 'px-4 py-8 text-center text-gray-500';
-            cell.textContent = text;
-            row.appendChild(cell);
-            document.getElementById('absenteeTableBody').appendChild(row);
+        byId('contactForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            const button = byId('saveContact');
+            button.disabled = true;
+            byId('detailStatus').textContent = 'Saving follow-up…';
+            try {
+                await apiJson(`/api/admin/followup/members/${selectedMemberId}/contact`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        scope: currentScope,
+                        ...(semesterId ? { semester_id: Number(semesterId) } : {}),
+                        status: byId('contactOutcome').value,
+                        channel: byId('contactChannel').value,
+                        note: byId('contactNote').value.trim(),
+                        next_follow_up_date: byId('nextFollowupDate').value || null
+                    })
+                });
+                byId('detailStatus').textContent = 'Follow-up activity recorded.';
+                byId('contactForm').reset();
+                await loadQueue();
+                await loadMember(selectedMemberId);
+            } catch (error) {
+                byId('detailStatus').textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        byId('scopeSelect').addEventListener('change', () => {
+            currentPage = 1;
+            byId('semesterSelectWrap').classList.toggle('hidden', byId('scopeSelect').value !== 'semester');
+            loadQueue();
+        });
+        byId('semesterSelect').addEventListener('change', () => { currentPage = 1; loadQueue(); });
+        byId('riskFilter').addEventListener('change', () => { currentPage = 1; loadQueue(); });
+        byId('searchInput').addEventListener('input', renderQueue);
+        byId('refreshQueue').addEventListener('click', loadQueue);
+        byId('previousPage').addEventListener('click', () => { if (currentPage > 1) { currentPage -= 1; loadQueue(); } });
+        byId('nextPage').addEventListener('click', () => { if (currentPage < totalPages) { currentPage += 1; loadQueue(); } });
+        byId('selectAll').addEventListener('change', event => {
+            queueMembers.forEach(member => {
+                if (event.currentTarget.checked) selectedMembers.add(Number(member.id));
+                else selectedMembers.delete(Number(member.id));
+            });
+            renderQueue();
+        });
+        byId('openBulkPanel').addEventListener('click', () => byId('bulkPanel').classList.remove('hidden'));
+        byId('closeBulkPanel').addEventListener('click', () => byId('bulkPanel').classList.add('hidden'));
+        byId('sendReminder').addEventListener('click', () => submitBulk('remind', {
+            title: byId('reminderTitle').value.trim(),
+            template_body: byId('reminderBody').value.trim()
+        }));
+        byId('bulkMarkContacted').addEventListener('click', () => submitBulk('mark_contacted'));
+        byId('bulkAddNote').addEventListener('click', () => submitBulk('add_note', { note: byId('bulkNote').value.trim() }));
+        byId('templateSelect').addEventListener('change', () => {
+            const template = templates.find(item => String(item.id) === byId('templateSelect').value);
+            if (template) byId('reminderBody').value = template.body;
+        });
+        byId('saveTemplate').addEventListener('click', async event => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            byId('bulkStatus').textContent = 'Saving reminder template…';
+            try {
+                await apiJson('/api/admin/followup/templates', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name: byId('templateName').value.trim(),
+                        body: byId('reminderBody').value.trim()
+                    })
+                });
+                byId('templateName').value = '';
+                byId('bulkStatus').textContent = 'Reminder template saved.';
+                await loadTemplates();
+            } catch (error) {
+                byId('bulkStatus').textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        async function loadOwnerActivity() {
+            try {
+                const identity = await apiJson('/api/admin/session');
+                if (!identity.admin.is_owner) return;
+                byId('ownerActivity').classList.remove('hidden');
+                const data = await apiJson('/api/admin/followup/activity');
+                byId('ownerActivityStatus').textContent = `${data.activity.length} active administrator(s) with contact activity.`;
+                byId('ownerActivityContent').replaceChildren(...data.activity.map(admin => {
+                    const card = document.createElement('article');
+                    card.className = 'rounded border border-gray-200 p-3';
+                    const name = document.createElement('p');
+                    name.className = 'font-semibold text-gray-900';
+                    name.textContent = admin.admin_email;
+                    const summary = document.createElement('p');
+                    summary.className = 'mt-1 text-sm text-gray-600';
+                    summary.textContent = `${admin.contact_count} contact(s) · ${admin.contacted_today} today · latest ${admin.most_recent_contact ? new Date(admin.most_recent_contact).toLocaleString() : 'none'}`;
+                    card.append(name, summary);
+                    return card;
+                }));
+            } catch (error) {
+                byId('ownerActivity').classList.remove('hidden');
+                byId('ownerActivityStatus').textContent = error.message;
+            }
         }
 
-        document.getElementById('logoutButton').addEventListener('click', logout);
-        document.getElementById('refreshButton').addEventListener('click', loadAbsentees);
-        document.getElementById('memberSearch').addEventListener('input', renderAbsentees);
-        document.getElementById('contactFilter').addEventListener('change', renderAbsentees);
-        loadAbsentees();
+        (async function init() {
+            try {
+                await loadSemesters();
+                await loadTemplates();
+                await loadQueue();
+                await loadOwnerActivity();
+            } catch (error) {
+                byId('queueStatus').textContent = error.message;
+            }
+        }());
     </script>
 </body>
 </html>

@@ -174,7 +174,7 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         const membersAfter = await admin.request('/api/members');
         absenteeMemberId = (await membersAfter.json()).members.find(item => item.full_name === 'Absentee Member').id;
 
-        const event = await admin.json('/api/events', { event_type: 'Integration Test Service' });
+        const event = await admin.json('/api/events', { event_type: 'Integration Test Service', record_type: 'trial' });
         assert.equal(event.status, 200);
         eventId = (await event.json()).event.id;
 
@@ -262,6 +262,30 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
 
         const contact = await admin.json('/api/followup/contact', { event_id: eventId, member_id: absenteeMemberId, outcome: 'contacted', contact_method: 'in_person', note: 'Integration test contact' });
         assert.equal(contact.status, 200);
+        const followupQueueResponse = await admin.request('/api/admin/followup/queues?scope=trial');
+        const followupQueue = await followupQueueResponse.json();
+        assert.equal(followupQueueResponse.status, 200);
+        assert.ok(followupQueue.members.some(person => String(person.id) === String(absenteeMemberId)));
+        const bulkReminder = await admin.json('/api/admin/followup/bulk', {
+            action: 'remind',
+            member_ids: [absenteeMemberId],
+            scope: 'trial',
+            title: 'Hi {{name}}',
+            template_body: 'You missed {{missed}} of {{total}} services.'
+        });
+        assert.equal(bulkReminder.status, 201);
+        const memberInboxAfterReminder = await absenteeLogin.request('/api/member/notifications');
+        const reminderInbox = await memberInboxAfterReminder.json();
+        assert.ok(reminderInbox.notifications.some(item => item.title === 'Hi Absentee Member' && /missed/.test(item.body)));
+        const timeline = await admin.request(`/api/admin/followup/members/${absenteeMemberId}?scope=trial`);
+        assert.equal(timeline.status, 200);
+        const statusUpdate = await admin.json(`/api/admin/followup/members/${absenteeMemberId}/contact`, {
+            scope: 'trial',
+            status: 'promised_to_attend',
+            channel: 'phone',
+            note: 'Integration timeline update'
+        });
+        assert.equal(statusUpdate.status, 201);
         const absentees = await admin.request('/api/attendance/absentees');
         assert.equal(absentees.status, 200);
 
@@ -269,10 +293,12 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         assert.equal(forgotUnknown.status, 200);
         const forgotKnown = await member.json('/api/forgot-password', { email });
         assert.equal(forgotKnown.status, 200);
-        assert.match((await forgotKnown.json()).message, /If that email is registered/);
+        assert.match((await forgotKnown.json()).message, /email delivery is paused/i);
         const resetToken = crypto.randomBytes(32).toString('hex');
         const resetHash = crypto.createHash('sha256').update(resetToken).digest('hex');
         const memberRecord = await db.query('SELECT id FROM members WHERE email = $1', [email]);
+        const pausedRecoveryTokens = await db.query('SELECT id FROM password_reset_tokens WHERE member_id = $1 AND used_at IS NULL', [memberRecord.rows[0].id]);
+        assert.equal(pausedRecoveryTokens.rowCount, 0);
         await db.query(
             "INSERT INTO password_reset_tokens (member_id, token_hash, expires_at) VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '15 minutes')",
             [memberRecord.rows[0].id, resetHash]
@@ -332,6 +358,97 @@ describe('PostgreSQL-backed application workflow', { skip: !enabled }, () => {
         assert.equal(secondaryLogin.status, 200);
         const forbiddenCreate = await newAdmin.json('/api/admin/accounts', { email: `blocked-${Date.now()}@example.test`, password: 'IntegrationAdmin123!' });
         assert.equal(forbiddenCreate.status, 403);
+
+        const semesterDates = await db.query(`
+            SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Accra')::date::text AS today,
+                   ((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Accra')::date + 30)::text AS end_date
+        `);
+        const pending = await newAdmin.json('/api/admin/semesters', {
+            label: `Integration Semester ${Date.now()}`,
+            start_date: semesterDates.rows[0].today,
+            end_date: semesterDates.rows[0].end_date
+        });
+        assert.equal(pending.status, 201);
+        const pendingSemester = (await pending.json()).semester;
+        assert.equal(pendingSemester.status, 'pending');
+        const forbiddenApproval = await newAdmin.json(`/api/admin/semesters/${pendingSemester.id}/approve`, {}, { method: 'POST' });
+        assert.equal(forbiddenApproval.status, 403);
+        const ownerApproval = await owner.json(`/api/admin/semesters/${pendingSemester.id}/approve`, {}, { method: 'POST' });
+        assert.equal(ownerApproval.status, 200);
+        assert.equal((await ownerApproval.json()).semester.status, 'active');
+
+        const noBucket = await owner.json('/api/events', { event_type: 'Semester Bucket Test' });
+        assert.equal(noBucket.status, 400);
+        const semesterEventResponse = await owner.json('/api/events', {
+            event_type: 'Semester Bucket Test',
+            record_type: 'semester',
+            semester_id: pendingSemester.id
+        });
+        assert.equal(semesterEventResponse.status, 200);
+        const semesterEvent = (await semesterEventResponse.json()).event;
+        assert.equal(semesterEvent.record_type, 'semester');
+        assert.equal(String(semesterEvent.semester_id), String(pendingSemester.id));
+        const semesterAnalyticsResponse = await owner.request(`/api/admin/semesters/${pendingSemester.id}/analytics`);
+        assert.equal(semesterAnalyticsResponse.status, 200);
+        assert.equal((await semesterAnalyticsResponse.json()).analytics.totals.services, 1);
+        const semesterEventEnd = await owner.json(`/api/events/${semesterEvent.id}/end`, {}, { method: 'POST' });
+        assert.equal(semesterEventEnd.status, 200);
+        const semesterExport = await owner.request(`/api/admin/semesters/${pendingSemester.id}/export.xlsx`);
+        assert.equal(semesterExport.status, 200);
+        assert.match(semesterExport.headers.get('content-type') || '', /spreadsheet/);
+
+        const replacement = await owner.json('/api/admin/semesters', {
+            label: `Replacement Semester ${Date.now()}`,
+            start_date: semesterDates.rows[0].today,
+            end_date: semesterDates.rows[0].end_date
+        });
+        const replacementSemester = (await replacement.json()).semester;
+        const replacementApproval = await owner.json(`/api/admin/semesters/${replacementSemester.id}/approve`, {}, { method: 'POST' });
+        assert.equal(replacementApproval.status, 200);
+        const semesterStates = await db.query(
+            "SELECT status, COUNT(*) FILTER (WHERE status = 'active')::int AS active_count FROM semesters WHERE id = ANY($1::bigint[]) GROUP BY status",
+            [[pendingSemester.id, replacementSemester.id]]
+        );
+        assert.equal(semesterStates.rows.filter(row => row.status === 'active').reduce((count, row) => count + row.active_count, 0), 1);
+        const priorNotice = await owner.request('/api/admin/notifications/inbox');
+        assert.ok((await priorNotice.json()).notifications.some(item => String(item.semester_id) === String(pendingSemester.id)));
+        const endedSemester = await owner.json(`/api/admin/semesters/${replacementSemester.id}/end`, { reason: 'integration test' }, { method: 'POST' });
+        assert.equal(endedSemester.status, 200);
+        const unavailableSemesterBucket = await owner.json('/api/events', {
+            event_type: 'No Semester Bucket Test',
+            record_type: 'semester',
+            semester_id: replacementSemester.id
+        });
+        assert.equal(unavailableSemesterBucket.status, 409);
+        const availableTrialBucket = await owner.json('/api/events', {
+            event_type: 'Trial Bucket Test',
+            record_type: 'trial'
+        });
+        assert.equal(availableTrialBucket.status, 200);
+        const trialBucketEvent = (await availableTrialBucket.json()).event;
+        assert.equal(trialBucketEvent.record_type, 'trial');
+        assert.equal(trialBucketEvent.semester_id, null);
+        await owner.json(`/api/events/${trialBucketEvent.id}/end`, {}, { method: 'POST' });
+
+        const safeMemberEmail = `legitimate-${Date.now()}@example.test`;
+        await db.query(
+            "INSERT INTO members (full_name, email, password) VALUES ('Legitimate Test Fixture', $1, 'not-used')",
+            [safeMemberEmail]
+        );
+        const deniedCleanup = await newAdmin.request('/api/admin/maintenance/cleanup/preview');
+        assert.equal(deniedCleanup.status, 403);
+        const cleanupPreviewResponse = await owner.request('/api/admin/maintenance/cleanup/preview');
+        const cleanupPreview = await cleanupPreviewResponse.json();
+        assert.equal(cleanupPreviewResponse.status, 200);
+        assert.ok(cleanupPreview.candidate_ids.length > 0);
+        assert.ok(!cleanupPreview.members.some(item => item.email === safeMemberEmail));
+        const cleanup = await owner.json('/api/admin/maintenance/cleanup/apply', {
+            candidate_ids: cleanupPreview.candidate_ids,
+            confirm_count: cleanupPreview.candidate_count,
+            confirmation: cleanupPreview.confirmation_phrase
+        });
+        assert.equal(cleanup.status, 200);
+        assert.ok((await db.query('SELECT id FROM members WHERE email = $1', [safeMemberEmail])).rowCount);
 
         const selfSuspend = await owner.json(`/api/admin/accounts/${ownerId}/status`, { is_active: false }, { method: 'PATCH' });
         assert.equal(selfSuspend.status, 409);
